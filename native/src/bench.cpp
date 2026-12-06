@@ -235,6 +235,8 @@ int runBenchCli(int argc, char** argv, const std::string& exeDir) {
   int width = 1920, height = 1080, samples = 8;
   std::string outPng, refPng, jsonPath;
   double tol = 1.5;
+  double maxModelMs = -1.0;
+  float benchScale = 1.0f;
   bool forceNoTile = false;
   float tileBudgetMs = 250.0f;
   int watchdogSec = 120;
@@ -250,6 +252,8 @@ int runBenchCli(int argc, char** argv, const std::string& exeDir) {
     if (a == "--ref" && i + 1 < argc) { refPng = argv[++i]; continue; }
     if (a == "--json" && i + 1 < argc) { jsonPath = argv[++i]; continue; }
     if (a == "--tol" && i + 1 < argc) { tol = std::atof(argv[++i]); continue; }
+    if (a == "--max-model-ms" && i + 1 < argc) { maxModelMs = std::atof(argv[++i]); continue; }
+    if (a == "--scale" && i + 1 < argc) { benchScale = clampf((float)std::atof(argv[++i]), 0.1f, 2.0f); continue; }
 
     if (posIdx == 0) scene = a;
     else if (posIdx == 1) {
@@ -357,7 +361,7 @@ int runBenchCli(int argc, char** argv, const std::string& exeDir) {
     return 1;
   }
 
-  state.G.renderScale = 1.0f;
+  state.G.renderScale = benchScale;
   state.G.interactivePreview = false;
   state.G.tileBudgetMs = tileBudgetMs;
   renderer.setForceNoTile(forceNoTile);
@@ -441,6 +445,10 @@ int runBenchCli(int argc, char** argv, const std::string& exeDir) {
       refOk = false;
     }
   }
+  bool modelOk = (maxModelMs <= 0.0) || (medModelMs <= maxModelMs);
+  if (!modelOk) {
+    std::fprintf(stderr, "Model regression: %.4f ms > max allowed %.4f ms\n", medModelMs, maxModelMs);
+  }
 
   const char* glRend = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
   const char* glVer = reinterpret_cast<const char*>(glGetString(GL_VERSION));
@@ -471,6 +479,9 @@ int runBenchCli(int argc, char** argv, const std::string& exeDir) {
   if (mad >= 0.0) {
     js << ",\n  \"mad_vs_ref\": " << mad << ",\n  \"tol\": " << tol << ",\n  \"regression_pass\": " << (refOk ? "true" : "false");
   }
+  if (maxModelMs > 0.0) {
+    js << ",\n  \"max_model_ms\": " << maxModelMs << ",\n  \"model_regression_pass\": " << (modelOk ? "true" : "false");
+  }
   js << "\n}\n";
 
   std::string jsonStr = js.str();
@@ -495,7 +506,7 @@ int runBenchCli(int argc, char** argv, const std::string& exeDir) {
     std::fprintf(stderr, "Failed to write output PNG: %s\n", outPng.c_str());
     return 1;
   }
-  return refOk ? 0 : 2;
+  return (refOk && modelOk) ? 0 : 2;
 }
 
 int runProjectTestCli(const std::string& exeDir) {

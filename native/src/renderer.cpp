@@ -84,6 +84,11 @@ bool ComputeRenderer::init(const std::string& shaderDir, std::string& errOut) {
   glf.BindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, m_ssbo);
 
   glGenTextures(1, &m_accumTex);
+  glGenTextures(1, &m_presentTex);
+  glf.GenFramebuffers(1, &m_accumFbo);
+  m_presentW = m_presentH = 0;
+  m_hasPresent = false;
+  m_modelScaleMul = 1.0f;
   glf.GenQueries(1, &m_tileTimerQuery);
   resize(1280, 720, 1.0f);
   return true;
@@ -92,14 +97,40 @@ bool ComputeRenderer::init(const std::string& shaderDir, std::string& errOut) {
 void ComputeRenderer::shutdown() {
   if (m_tileTimerQuery) glf.DeleteQueries(1, &m_tileTimerQuery);
   if (m_exportFbo) glf.DeleteFramebuffers(1, &m_exportFbo);
+  if (m_accumFbo) glf.DeleteFramebuffers(1, &m_accumFbo);
   if (m_exportTex) glDeleteTextures(1, &m_exportTex);
+  if (m_presentTex) glDeleteTextures(1, &m_presentTex);
   if (m_compProg) glf.DeleteProgram(m_compProg);
   if (m_dispProg) glf.DeleteProgram(m_dispProg);
   if (m_vao) glf.DeleteVertexArrays(1, &m_vao);
   if (m_ssbo) glf.DeleteBuffers(1, &m_ssbo);
   if (m_accumTex) glDeleteTextures(1, &m_accumTex);
-  m_compProg = m_dispProg = m_vao = m_ssbo = m_accumTex = m_exportFbo = m_exportTex = m_tileTimerQuery = 0;
-  m_exportW = m_exportH = 0;
+  m_compProg = m_dispProg = m_vao = m_ssbo = m_accumTex = m_presentTex = m_accumFbo = m_exportFbo = m_exportTex = m_tileTimerQuery = 0;
+  m_exportW = m_exportH = m_presentW = m_presentH = 0;
+  m_hasPresent = false;
+  m_modelScaleMul = 1.0f;
+}
+
+void ComputeRenderer::updatePresentTexture() {
+  if (m_w < 1 || m_h < 1 || !m_accumTex || !m_presentTex || !m_accumFbo) return;
+  if (m_presentW != m_w || m_presentH != m_h) {
+    m_presentW = m_w;
+    m_presentH = m_h;
+    glBindTexture(GL_TEXTURE_2D, m_presentTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, m_presentW, m_presentH, 0, GL_RGBA, GL_FLOAT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  }
+  glf.BindFramebuffer(GL_FRAMEBUFFER, m_accumFbo);
+  glf.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_accumTex, 0);
+  glReadBuffer(GL_COLOR_ATTACHMENT0);
+  glBindTexture(GL_TEXTURE_2D, m_presentTex);
+  glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, m_w, m_h);
+  glReadBuffer(GL_BACK);
+  glf.BindFramebuffer(GL_FRAMEBUFFER, 0);
+  m_hasPresent = true;
 }
 
 bool ComputeRenderer::restart(std::string& errOut) {
@@ -143,15 +174,20 @@ void ComputeRenderer::uploadScene(const SceneState& state) {
 void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int winW, int winH, float panelOffsetPx, bool interacting, bool renderDisplay) {
   if (m_gpuReset) return;
   const Settings& G = state.G;
-  float effScale = (interacting && (G.modelMode ? (m_tileGrid > 1) : G.interactivePreview))
-                   ? std::min(G.renderScale, 0.5f) : G.renderScale;
+  float effScale = G.renderScale;
+  if (renderDisplay && G.modelMode) {
+    effScale = std::max(0.20f, G.renderScale * m_modelScaleMul);
+  } else {
+    m_modelScaleMul = 1.0f;
+    if (interacting && G.interactivePreview) effScale = std::min(G.renderScale, 0.5f);
+  }
   resize(winW, winH, effScale);
 
   if (G.modelMode != m_prevModelMode) {
     m_prevModelMode = G.modelMode;
     m_sample = 0;
     m_subTile = 0;
-    m_tileGrid = m_forceNoTile ? 1 : 8;
+    m_tileGrid = (m_forceNoTile || (renderDisplay && G.modelMode)) ? 1 : 8;
   }
 
   if (state.sceneDirty) {
@@ -167,6 +203,9 @@ void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int 
 
   int maxS = G.modelMode ? 1 : (interacting ? 1 : std::max(1, G.maxSamples));
   m_lastDispatchMs = 0.0;
+  // Interactive Model mode NEVER tiles (always full-frame complete pass; lowers scale if slow).
+  // 250 ms adaptive tiling applies to Render mode and headless --bench (!renderDisplay).
+  bool allowTiling = !m_forceNoTile && (!G.modelMode || !renderDisplay);
   if (m_sample < maxS) {
     constexpr float D2R = 3.14159265359f / 180.0f;
     float e = G.el * D2R, a = G.az * D2R;
@@ -178,8 +217,7 @@ void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int 
     int bounces = interacting ? std::min(2, G.bounces) : G.bounces;
     float offScaled = panelOffsetPx * ((float)m_w / std::max(1, winW));
 
-    // Adaptive time-budgeted tiling (applies to Model mode, Render sample 0, and Render accumulation)
-    int grid = m_forceNoTile ? 1 : std::clamp(m_tileGrid, 1, 16);
+    int grid = allowTiling ? std::clamp(m_tileGrid, 1, 16) : 1;
     bool tiled = (grid > 1);
     int tileIdx = tiled ? m_subTile : -1;
 
@@ -258,8 +296,24 @@ void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int 
       finishedSample = true;
     }
 
-    // Adjust adaptive tile grid smoothly with hysteresis
-    if (!m_forceNoTile) {
+    if (renderDisplay && finishedSample) {
+      updatePresentTexture();
+    }
+
+    if (renderDisplay && G.modelMode) {
+      double budget = (double)clampf(G.tileBudgetMs, 50.0f, 500.0f);
+      if (interacting) {
+        if (dtMs > 28.0 && m_modelScaleMul > 0.25f) {
+          m_modelScaleMul = std::max(0.25f, m_modelScaleMul * 0.5f);
+        }
+      } else {
+        if (dtMs > budget && m_modelScaleMul > 0.25f) {
+          m_modelScaleMul = std::max(0.25f, m_modelScaleMul * 0.5f);
+        } else if (m_modelScaleMul < 1.0f && dtMs * 4.0 < budget * 0.75) {
+          m_modelScaleMul = std::min(1.0f, m_modelScaleMul * 2.0f);
+        }
+      }
+    } else if (allowTiling) {
       double budget = (double)clampf(G.tileBudgetMs, 50.0f, 500.0f);
       if (dtMs > budget * 1.15 && m_tileGrid < 16) {
         // Emergency split mid-sample if single tile overshoots budget significantly
@@ -280,14 +334,17 @@ void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int 
     }
   }
 
-  // Display pass
+  // Display pass: always present complete full frames (never show partial/striped sample 0)
   if (renderDisplay) {
+    bool useAccum = G.modelMode || (m_sample >= 1);
+    GLuint showTex = (useAccum || !m_hasPresent) ? m_accumTex : m_presentTex;
+    bool denoiseOn = useAccum && G.denoiser && !interacting && !G.modelMode;
     glViewport(0, 0, winW, winH);
     glf.UseProgram(m_dispProg);
     glf.ActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, m_accumTex);
+    glBindTexture(GL_TEXTURE_2D, showTex);
     glf.Uniform1i(glf.GetUniformLocation(m_dispProg, "uTex"), 0);
-    glf.Uniform1i(glf.GetUniformLocation(m_dispProg, "uDenoise"), (G.denoiser && !interacting && !G.modelMode) ? 1 : 0);
+    glf.Uniform1i(glf.GetUniformLocation(m_dispProg, "uDenoise"), denoiseOn ? 1 : 0);
     glf.Uniform2f(glf.GetUniformLocation(m_dispProg, "uRes"), (float)winW, (float)winH);
     glf.BindVertexArray(m_vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);

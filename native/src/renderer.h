@@ -27,15 +27,22 @@ public:
 
 private:
   GLuint compileShader(GLenum type, const std::string& path, std::string& errOut);
+  void updatePresentTexture();
   std::string m_shaderDir;
   GLuint m_compProg = 0;
   GLuint m_dispProg = 0;
   GLuint m_vao = 0;
   GLuint m_accumTex = 0;
+  GLuint m_presentTex = 0;
+  GLuint m_accumFbo = 0;
   GLuint m_ssbo = 0;
   GLuint m_exportFbo = 0;
   GLuint m_exportTex = 0;
   GLuint m_tileTimerQuery = 0;
+  int m_presentW = 0;
+  int m_presentH = 0;
+  bool m_hasPresent = false;
+  float m_modelScaleMul = 1.0f;
   int m_exportW = 0;
   int m_exportH = 0;
   int m_w = 2, m_h = 2;
