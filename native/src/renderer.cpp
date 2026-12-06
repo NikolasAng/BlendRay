@@ -115,6 +115,8 @@ bool ComputeRenderer::init(const std::string& shaderDir, std::string& errOut) {
     outU.uPtOn = cu("uPtOn"); outU.uPtPos = cu("uPtPos"); outU.uPtCol = cu("uPtCol"); outU.uPtI = cu("uPtI");
     outU.uRimOn = cu("uRimOn"); outU.uRimPos = cu("uRimPos"); outU.uRimCol = cu("uRimCol"); outU.uRimI = cu("uRimI");
     outU.uFireflyClamp = cu("uFireflyClamp"); outU.uSunSoftness = cu("uSunSoftness");
+    outU.uUseHdri = cu("uUseHdri"); outU.uHdriRot = cu("uHdriRot");
+    outU.uEnvTotalLum = cu("uEnvTotalLum"); outU.uEnvDims = cu("uEnvDims");
     outU.uMaxSteps = cu("uMaxSteps"); outU.uShadowsOn = cu("uShadowsOn"); outU.uTexturesOn = cu("uTexturesOn");
   };
   loadCompUniforms(m_compProg, m_cu);
@@ -267,6 +269,11 @@ void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int 
     glf.ActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D_ARRAY, texBank.imgTex());
     glf.ActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D_ARRAY, texBank.colTex());
     glf.ActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D_ARRAY, texBank.decTex());
+    if (!G.modelMode) {
+      glf.ActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, texBank.envMapTex());
+      glf.ActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, texBank.envCondCdfTex());
+      glf.ActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, texBank.envMargCdfTex());
+    }
     glf.ActiveTexture(GL_TEXTURE0);
 
     glf.Uniform1i(cu.uN, m_gpuCount);
@@ -301,6 +308,10 @@ void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int 
     glf.Uniform1f(cu.uRimI, G.rimLightIntensity);
     glf.Uniform1f(cu.uFireflyClamp, G.fireflyClamp);
     glf.Uniform1f(cu.uSunSoftness, G.sunSoftness);
+    glf.Uniform1i(cu.uUseHdri, (G.useHdri && texBank.envMapTex()) ? 1 : 0);
+    glf.Uniform1f(cu.uHdriRot, G.hdriRot);
+    glf.Uniform1f(cu.uEnvTotalLum, texBank.envTotalLum());
+    glf.Uniform2f(cu.uEnvDims, (float)std::max(1, texBank.envW()), (float)std::max(1, texBank.envH()));
     glf.Uniform1i(cu.uMaxSteps, m_maxSteps);
     glf.Uniform1i(cu.uShadowsOn, m_shadowsOn ? 1 : 0);
     glf.Uniform1i(cu.uTexturesOn, m_texturesOn ? 1 : 0);

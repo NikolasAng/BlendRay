@@ -38,17 +38,20 @@ layout(std430, binding = 1) readonly buffer ShapeBuffer {
 layout(binding = 2) uniform sampler2DArray uImg;
 layout(binding = 3) uniform sampler2DArray uCol;
 layout(binding = 4) uniform sampler2DArray uDec;
+layout(binding = 5) uniform sampler2D uEnvMap;
+layout(binding = 6) uniform sampler2D uEnvCondCdf;
+layout(binding = 7) uniform sampler2D uEnvMargCdf;
 
 #define PI 3.14159265359
 #define TAU 6.28318530718
 
 uniform int uN, uB, uGroundMode, uModelMode, uOrtho, uTileIdx, uTileGrid;
-uniform vec2 uRes, uOff;
+uniform vec2 uRes, uOff, uEnvDims;
 uniform vec3 uCam, uTarget, uSun, uSunCol, uGroundCol, uBackdropCol;
 uniform float uF, uFocal, uOrthoScale, uSunI, uSky, uDofAper, uDofFocus;
-uniform int uPtOn, uRimOn;
+uniform int uPtOn, uRimOn, uUseHdri;
 uniform vec3 uPtPos, uPtCol, uRimPos, uRimCol;
-uniform float uPtI, uRimI, uFireflyClamp, uSunSoftness;
+uniform float uPtI, uRimI, uFireflyClamp, uSunSoftness, uHdriRot, uEnvTotalLum;
 uniform int uMaxSteps, uShadowsOn, uTexturesOn;
 
 uint st;
@@ -791,6 +794,15 @@ vec3 sampleStudioEnv(vec3 d) {
 }
 
 vec3 sampleSky(vec3 d) {
+#if !MODEL_ONLY
+  if (uUseHdri > 0 && uEnvDims.x > 1.0) {
+    float rotRad = uHdriRot * (PI / 180.0);
+    float phi = atan(d.z, d.x);
+    float u = fract((phi + rotRad) / TAU);
+    float v = acos(clamp(d.y, -1.0, 1.0)) / PI;
+    return textureLod(uEnvMap, vec2(u, v), 0.0).rgb * uSky;
+  }
+#endif
   return sampleStudioEnv(d);
 }
 
@@ -952,6 +964,58 @@ vec3 evalSphereLightNEE(vec3 lPos, vec3 lCol, float lIntensity, float lRadius, v
   float atten = 1.0 / (1.0 + distL * distL * 0.35);
   return evalBRDF(n, v, lDir, hit) * nl * lCol * (lIntensity * PI) * atten;
 }
+
+float envMapPdf(vec3 d) {
+  if (uUseHdri <= 0 || uEnvDims.x <= 1.0) return 0.0;
+  float rotRad = uHdriRot * (PI / 180.0);
+  float phi = atan(d.z, d.x);
+  float u = fract((phi + rotRad) / TAU);
+  float v = acos(clamp(d.y, -1.0, 1.0)) / PI;
+  vec3 raw = textureLod(uEnvMap, vec2(u, v), 0.0).rgb;
+  float lum = dot(raw, vec3(0.2126, 0.7152, 0.0722)) + 1e-4;
+  return lum / max(2.0 * PI * PI * uEnvTotalLum, 1e-5);
+}
+
+void sampleEnvMap(vec2 xi, out vec3 dir, out vec3 rad, out float pdf) {
+  int W = int(uEnvDims.x + 0.5);
+  int H = int(uEnvDims.y + 0.5);
+  int lo = 0, hi = max(H - 1, 0);
+  for (int it = 0; it < 12; it++) {
+    if (lo >= hi) break;
+    int mid = (lo + hi) >> 1;
+    float c = texelFetch(uEnvMargCdf, ivec2(mid, 0), 0).r;
+    if (c < xi.y) lo = mid + 1; else hi = mid;
+  }
+  int y = lo;
+  float yPrev = (y > 0) ? texelFetch(uEnvMargCdf, ivec2(y - 1, 0), 0).r : 0.0;
+  float yCurr = texelFetch(uEnvMargCdf, ivec2(y, 0), 0).r;
+  float dy = clamp((xi.y - yPrev) / max(yCurr - yPrev, 1e-6), 0.0, 1.0);
+  float v = (float(y) + dy) / float(max(H, 1));
+
+  lo = 0; hi = max(W - 1, 0);
+  for (int it = 0; it < 12; it++) {
+    if (lo >= hi) break;
+    int mid = (lo + hi) >> 1;
+    float c = texelFetch(uEnvCondCdf, ivec2(mid, y), 0).r;
+    if (c < xi.x) lo = mid + 1; else hi = mid;
+  }
+  int x = lo;
+  float xPrev = (x > 0) ? texelFetch(uEnvCondCdf, ivec2(x - 1, y), 0).r : 0.0;
+  float xCurr = texelFetch(uEnvCondCdf, ivec2(x, y), 0).r;
+  float dx = clamp((xi.x - xPrev) / max(xCurr - xPrev, 1e-6), 0.0, 1.0);
+  float u = (float(x) + dx) / float(max(W, 1));
+
+  float theta = clamp(v * PI, 1e-4, PI - 1e-4);
+  float rotRad = uHdriRot * (PI / 180.0);
+  float phi = u * TAU - rotRad;
+  float sinT = sin(theta);
+  dir = vec3(sinT * cos(phi), cos(theta), sinT * sin(phi));
+
+  vec3 raw = textureLod(uEnvMap, vec2(u, v), 0.0).rgb;
+  float lum = dot(raw, vec3(0.2126, 0.7152, 0.0722)) + 1e-4;
+  pdf = lum / max(2.0 * PI * PI * uEnvTotalLum, 1e-5);
+  rad = raw * uSky;
+}
 #endif
 
 void main() {
@@ -1095,7 +1159,8 @@ void main() {
     bool hitGround = false;
     if (t < 0.0 && tG > 0.0) { t = tG; hitGround = true; }
     if (t < 0.0) {
-      col += thr * sampleSky(rd);
+      float skyMis = (lastBsdfPdf > 0.0 && uUseHdri > 0) ? powerHeuristic(lastBsdfPdf, envMapPdf(rd)) : 1.0;
+      col += thr * sampleSky(rd) * skyMis;
       if (lastBsdfPdf > 0.0 && dot(rd, sunAxis) >= cosSunMax) {
         col += thr * sunRadiance * powerHeuristic(lastBsdfPdf, sunPdf);
       }
@@ -1166,6 +1231,18 @@ void main() {
     }
     if (uRimOn > 0) {
       col += thr * evalSphereLightNEE(uRimPos, uRimCol, uRimI, 0.16, p, n, v, hit);
+    }
+    // HDRI 2D Importance Sampling NEE with MIS
+    if (uUseHdri > 0 && uEnvDims.x > 1.0) {
+      vec3 envDir, envRad;
+      float envPdf;
+      sampleEnvMap(vec2(rnd(), rnd()), envDir, envRad, envPdf);
+      float nlEnv = dot(n, envDir);
+      if (nlEnv > 0.0 && envPdf > 1e-6 && !shadowRay(p + n * 0.005, envDir, 55.0)) {
+        vec3 fEnv = evalBRDF(n, v, envDir, hit);
+        float bPdfEnv = pdfBRDF(n, v, envDir, hit);
+        col += thr * fEnv * nlEnv * (envRad / envPdf) * powerHeuristic(envPdf, bPdfEnv);
+      }
     }
 
     // GGX VNDF / Clearcoat / Cosine-Hemisphere BSDF Importance Sampling

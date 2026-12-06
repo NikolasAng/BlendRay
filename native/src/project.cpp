@@ -619,6 +619,13 @@ bool loadProjectFile(const std::string& path, SceneState& state, TextureBank& te
   nextState.redoStack.clear();
   nextState.sceneDirty = nextState.renderDirty = true;
 
+  if (!nextState.G.hdriPath.empty()) {
+    std::string hErr;
+    texBank.loadHdri(resolveAsset(nextState.G.hdriPath), hErr);
+  } else {
+    texBank.buildStudioHdri();
+  }
+
   state = std::move(nextState);
   return true;
 }

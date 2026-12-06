@@ -4,6 +4,7 @@ All notable changes to BlendRay are documented in this file.
 
 ## [Unreleased]
 ### Added
+- Added equirectangular `.hdr` & built-in studio HDRI environment maps with 2D marginal/conditional CDF (`lum * sin(theta)`) importance sampling + MIS NEE (`textures.h/.cpp`, `renderer.h/.cpp`, `pathtracer.comp`, `ui.cpp`, `project.cpp`).
 - Replaced naive dielectric/diffuse bounces with Heitz GGX VNDF BRDF + Charlie fabric sheen + clearcoat GGX + Multiple Importance Sampling (`powerHeuristic`), soft sun cone NEE+MIS, multi-light NEE (Point Light + Rim/Fill Light), R2 quasi-random low-discrepancy sampling + tent pixel filter, and luminance-preserving firefly clamping (`pathtracer.comp`, `renderer.h/.cpp`, `ui.cpp`).
 - Replaced built-in Wood texture with smooth tileable periodic-noise wood grain (rings + organic warp + fine longitudinal pores) and added 6-level trilinear mipmaps on `uCol` and `uDec` (`textures.cpp`, `pathtracer.comp`), footprint-filtered 3D procedural materials (`Wood`, `Fabric`, `Stone`, `Brushed Metal`, `Painted`, `Plastic`), curvature-based `Edge Wear` mask, `Sheen` control, and 6 one-click material presets in `MATTER` (`ui.cpp`).
 - Extended `Shape`, `GpuShape` (352 bytes), and `Settings` for Phase 1 procedural materials (`procMat`, `procScale`, `edgeWear`, `sheen`), tone mapping/exposure/firefly clamp, HDRI environment, and rim light (`scene.h`, `pathtracer.comp`), plus `glGenerateMipmap` & texture unit constants (`gl_loader.h`); bumped `.blendray` to `PROJECT_SCHEMA_VERSION = 2` with v1 backwards migration (`project.h`, `project.cpp`).

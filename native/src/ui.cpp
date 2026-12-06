@@ -1715,6 +1715,25 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
         r |= ImGui::ColorEdit3("Rim Color", &G.rimLightColor.x, ImGuiColorEditFlags_NoInputs);
         r |= rayAxisVec3("Rim Pos", G.rimLightPos, 0.1f, -8.0f, 8.0f, 0.0f, state);
       }
+      r |= rayToggle(texBank, "Use HDRI", G.useHdri);
+      if (G.useHdri) {
+        r |= raySliderFloat(texBank, "HDRI Rot", G.hdriRot, 0.0f, 360.0f, 0.0f, state, "%.0f deg");
+        if (ImGui::Button("Load .hdr...", ImVec2(105, 0))) {
+          std::string hp = openLoadDialog("Radiance HDR (*.hdr)\0*.hdr\0All Files (*.*)\0*.*\0");
+          if (!hp.empty()) {
+            std::string err;
+            if (texBank.loadHdri(hp, err)) { G.hdriPath = hp; state.projectDirty = true; r = true; state.statusMsg = "Loaded HDRI."; }
+            else state.statusMsg = err;
+          }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Studio HDRI", ImVec2(-1, 0))) {
+          texBank.buildStudioHdri();
+          G.hdriPath.clear();
+          state.projectDirty = true; r = true;
+          state.statusMsg = "Restored Studio HDRI.";
+        }
+      }
       r |= raySliderFloat(texBank, "Firefly Clamp", G.fireflyClamp, 1.0f, 50.0f, 10.0f, state);
       r |= raySliderFloat(texBank, "FOV", G.fov, 20.0f, 85.0f, 38.0f, state, "%.0f deg");
       r |= raySliderFloat(texBank, "DoF Aper", G.dofAperture, 0.0f, 0.25f, 0.0f, state);

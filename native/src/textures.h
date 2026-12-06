@@ -25,6 +25,8 @@ public:
   bool renderTextSdf(const std::string& text, int fontIdx, int layer, std::string& errOut);
   bool loadDecal(const std::string& path, int layer, std::string& errOut);
   bool loadDecalFromMemory(const std::vector<uint8_t>& fileBytes, int layer, const std::string& origPath, std::string& errOut);
+  void buildStudioHdri();
+  bool loadHdri(const std::string& path, std::string& errOut);
   int findFreeImgSlot(const std::vector<Shape>& ops) const;
   int findFreeDecSlot(const std::vector<Shape>& ops, int currentSlot) const;
 
@@ -39,16 +41,29 @@ public:
   GLuint iconTex() const { return m_iconTex; }
   GLuint sliderTex() const { return m_sliderTex; }
   GLuint logoTex() const { return m_logoTex; }
+  GLuint envMapTex() const { return m_envMap; }
+  GLuint envCondCdfTex() const { return m_envCondCdf; }
+  GLuint envMargCdfTex() const { return m_envMargCdf; }
+  int envW() const { return m_envW; }
+  int envH() const { return m_envH; }
+  float envTotalLum() const { return m_envTotalLum; }
 
 private:
   bool uploadImageRaw(const uint8_t* rgba, int w, int h, int layer, std::string& errOut);
   bool uploadDecalRaw(const uint8_t* rgba, int w, int h, int layer);
+  void uploadHdriData(const float* rgbData, int w, int h);
   GLuint m_imgTex = 0;
   GLuint m_colTex = 0;
   GLuint m_decTex = 0;
   GLuint m_iconTex = 0;
   GLuint m_sliderTex = 0;
   GLuint m_logoTex = 0;
+  GLuint m_envMap = 0;
+  GLuint m_envCondCdf = 0;
+  GLuint m_envMargCdf = 0;
+  int m_envW = 0;
+  int m_envH = 0;
+  float m_envTotalLum = 1.0f;
   std::vector<uint8_t> m_imgRawBytes[MAX_TEX_SLOTS];
   std::string m_imgPaths[MAX_TEX_SLOTS];
   std::vector<uint8_t> m_decRawBytes[MAX_TEX_SLOTS];

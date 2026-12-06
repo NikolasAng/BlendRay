@@ -74,6 +74,7 @@ private:
     GLint uPtOn = -1, uPtPos = -1, uPtCol = -1, uPtI = -1;
     GLint uRimOn = -1, uRimPos = -1, uRimCol = -1, uRimI = -1;
     GLint uFireflyClamp = -1, uSunSoftness = -1;
+    GLint uUseHdri = -1, uHdriRot = -1, uEnvTotalLum = -1, uEnvDims = -1;
     GLint uMaxSteps = -1, uShadowsOn = -1, uTexturesOn = -1;
   } m_cu, m_mu;
   struct {

@@ -297,6 +297,8 @@ void TextureBank::init() {
   }
   glf.GenerateMipmap(GL_TEXTURE_2D_ARRAY);
 
+  buildStudioHdri();
+
   glf.ActiveTexture(GL_TEXTURE0);
 }
 
@@ -307,7 +309,10 @@ void TextureBank::shutdown() {
   if (m_iconTex) glDeleteTextures(1, &m_iconTex);
   if (m_sliderTex) glDeleteTextures(1, &m_sliderTex);
   if (m_logoTex) glDeleteTextures(1, &m_logoTex);
-  m_imgTex = m_colTex = m_decTex = m_iconTex = m_sliderTex = m_logoTex = 0;
+  if (m_envMap) glDeleteTextures(1, &m_envMap);
+  if (m_envCondCdf) glDeleteTextures(1, &m_envCondCdf);
+  if (m_envMargCdf) glDeleteTextures(1, &m_envMargCdf);
+  m_imgTex = m_colTex = m_decTex = m_iconTex = m_sliderTex = m_logoTex = m_envMap = m_envCondCdf = m_envMargCdf = 0;
 }
 
 bool TextureBank::loadLogo(const std::string& path, GLFWwindow* win) {
@@ -575,4 +580,136 @@ bool TextureBank::loadDecal(const std::string& path, int layer, std::string& err
   std::vector<uint8_t> bytes;
   if (!readFileBytes(path, bytes)) { errOut = "Could not load decal image: " + path; return false; }
   return loadDecalFromMemory(bytes, layer, path, errOut);
+}
+
+void TextureBank::uploadHdriData(const float* rgbData, int w, int h) {
+  if (!rgbData || w < 1 || h < 1) return;
+  constexpr float PI = 3.14159265359f;
+  constexpr float TAU = 6.28318530718f;
+  (void)TAU;
+
+  std::vector<float> rgba((size_t)w * h * 4);
+  std::vector<float> condCdf((size_t)w * h);
+  std::vector<float> margCdf((size_t)h);
+
+  double sumRowWeights = 0.0;
+  for (int y = 0; y < h; y++) {
+    float theta = ((float)y + 0.5f) / (float)h * PI;
+    float sinTheta = std::max(std::sin(theta), 1e-4f);
+    double rowSum = 0.0;
+    for (int x = 0; x < w; x++) {
+      size_t idx3 = ((size_t)y * w + x) * 3;
+      size_t idx4 = ((size_t)y * w + x) * 4;
+      float r = std::isfinite(rgbData[idx3 + 0]) ? std::clamp(rgbData[idx3 + 0], 0.0f, 500.0f) : 0.0f;
+      float g = std::isfinite(rgbData[idx3 + 1]) ? std::clamp(rgbData[idx3 + 1], 0.0f, 500.0f) : 0.0f;
+      float b = std::isfinite(rgbData[idx3 + 2]) ? std::clamp(rgbData[idx3 + 2], 0.0f, 500.0f) : 0.0f;
+      rgba[idx4 + 0] = r; rgba[idx4 + 1] = g; rgba[idx4 + 2] = b; rgba[idx4 + 3] = 1.0f;
+
+      float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b + 1e-4f;
+      rowSum += (double)lum;
+      condCdf[(size_t)y * w + x] = (float)rowSum;
+    }
+    float invRow = (rowSum > 0.0) ? (float)(1.0 / rowSum) : 1.0f;
+    for (int x = 0; x < w; x++) condCdf[(size_t)y * w + x] *= invRow;
+    condCdf[(size_t)y * w + (w - 1)] = 1.0f;
+
+    double rowMeanSin = (rowSum / (double)w) * (double)sinTheta;
+    sumRowWeights += rowMeanSin;
+    margCdf[y] = (float)sumRowWeights;
+  }
+  float invMarg = (sumRowWeights > 0.0) ? (float)(1.0 / sumRowWeights) : 1.0f;
+  for (int y = 0; y < h; y++) margCdf[y] *= invMarg;
+  margCdf[h - 1] = 1.0f;
+
+  m_envW = w;
+  m_envH = h;
+  m_envTotalLum = std::max((float)(sumRowWeights / (double)h), 1e-4f);
+
+  if (!m_envMap) glGenTextures(1, &m_envMap);
+  glf.ActiveTexture(GL_TEXTURE5);
+  glBindTexture(GL_TEXTURE_2D, m_envMap);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, w, h, 0, GL_RGBA, GL_FLOAT, rgba.data());
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+  if (!m_envCondCdf) glGenTextures(1, &m_envCondCdf);
+  glf.ActiveTexture(GL_TEXTURE6);
+  glBindTexture(GL_TEXTURE_2D, m_envCondCdf);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_R32F, w, h, 0, GL_RED, GL_FLOAT, condCdf.data());
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+  if (!m_envMargCdf) glGenTextures(1, &m_envMargCdf);
+  glf.ActiveTexture(GL_TEXTURE7);
+  glBindTexture(GL_TEXTURE_2D, m_envMargCdf);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_R32F, h, 1, 0, GL_RED, GL_FLOAT, margCdf.data());
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  glf.ActiveTexture(GL_TEXTURE0);
+}
+
+void TextureBank::buildStudioHdri() {
+  const int W = 256, H = 128;
+  constexpr float PI = 3.14159265359f;
+  constexpr float TAU = 6.28318530718f;
+  auto norm3 = [](Vec3 v) {
+    float l = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+    return l > 1e-6f ? Vec3{v.x / l, v.y / l, v.z / l} : Vec3{0, 1, 0};
+  };
+  auto dot3 = [](Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+  auto smooth = [](float e0, float e1, float x) {
+    float t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+  };
+  Vec3 dKey = norm3({0.45f, 0.78f, 0.42f});
+  Vec3 dFill = norm3({-0.82f, 0.32f, 0.45f});
+  Vec3 dRim = norm3({-0.20f, 0.45f, -0.86f});
+
+  std::vector<float> rgb((size_t)W * H * 3);
+  for (int y = 0; y < H; y++) {
+    float theta = ((float)y + 0.5f) / (float)H * PI;
+    float sinT = std::sin(theta), cosT = std::cos(theta);
+    for (int x = 0; x < W; x++) {
+      float phi = ((float)x + 0.5f) / (float)W * TAU;
+      Vec3 d = {sinT * std::cos(phi), cosT, sinT * std::sin(phi)};
+      float dy = d.y;
+      Vec3 col;
+      if (dy >= 0.0f) {
+        float k = std::pow(std::clamp(dy, 0.0f, 1.0f), 0.7f);
+        col = {0.76f + (0.20f - 0.76f) * k, 0.82f + (0.36f - 0.82f) * k, 0.92f + (0.72f - 0.92f) * k};
+      } else {
+        float k = std::clamp(-dy * 2.5f, 0.0f, 1.0f);
+        col = {0.289f + (0.11f - 0.289f) * k, 0.312f + (0.12f - 0.312f) * k, 0.350f + (0.15f - 0.350f) * k};
+      }
+      float kBox = smooth(0.78f, 0.96f, dot3(d, dKey));
+      float fStrip = smooth(0.84f, 0.97f, dot3(d, dFill));
+      float rStrip = smooth(0.86f, 0.98f, dot3(d, dRim));
+      col.x += 1.65f * kBox + 0.68f * fStrip + 1.10f * rStrip;
+      col.y += 1.56f * kBox + 0.82f * fStrip + 0.95f * rStrip;
+      col.z += 1.42f * kBox + 1.05f * fStrip + 0.80f * rStrip;
+
+      size_t idx = ((size_t)y * W + x) * 3;
+      rgb[idx + 0] = col.x; rgb[idx + 1] = col.y; rgb[idx + 2] = col.z;
+    }
+  }
+  uploadHdriData(rgb.data(), W, H);
+}
+
+bool TextureBank::loadHdri(const std::string& path, std::string& errOut) {
+  int w = 0, h = 0, comp = 0;
+  stbi_set_flip_vertically_on_load(0);
+  float* raw = stbi_loadf(path.c_str(), &w, &h, &comp, 3);
+  if (!raw) {
+    errOut = "Failed to load HDRI file: " + path;
+    return false;
+  }
+  uploadHdriData(raw, w, h);
+  stbi_image_free(raw);
+  return true;
 }
