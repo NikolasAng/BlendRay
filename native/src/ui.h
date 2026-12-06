@@ -2,6 +2,7 @@
 #include "scene.h"
 #include "renderer.h"
 #include "textures.h"
+#include "ai_worker_runner.h"
 #include "imgui.h"
 #include <vector>
 
@@ -79,6 +80,11 @@ struct UiContext {
   bool triggerOpenProject = false;
   bool triggerSaveProject = false;
   bool triggerSaveProjectAs = false;
+  AiWorkerRunner aiWorker;
+  std::string exeDir;
+  char aiImgPath[512] = {};
+  int aiDeviceIdx = 0;
+  bool aiRemoveBg = true;
 };
 
 void applyRayFieldTheme(bool dark);

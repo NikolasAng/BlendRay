@@ -2,12 +2,15 @@
 #include "exporter.h"
 #include "project.h"
 #include "schematics.h"
+#include "mesh_asset.h"
 #include "imgui.h"
 #include <cstdio>
 #include <cstring>
 #include <cctype>
 #include <sstream>
 #include <algorithm>
+#include <filesystem>
+#include <chrono>
 
 static const char* SHAPE_NAMES[] = {
   "Sphere", "Box", "Torus", "Cylinder", "Capsule", "Image",
@@ -273,7 +276,35 @@ bool performProjectOpen(UiContext& ui, SceneState& state, TextureBank& texBank, 
   return true;
 }
 
-static void requestSceneTransition(UiContext& ui, SceneState& state, TextureBank& texBank, int action, const std::string& path = "") {
+static void clearImportedMeshesWithGpu(SceneState& state, ComputeRenderer* renderer) {
+  if (renderer) {
+    for (auto& m : state.importedMeshes) renderer->releaseMeshGpu(m);
+  }
+  state.importedMeshes.clear();
+  state.selMeshId = -1;
+}
+
+static bool importExternalMeshAction(SceneState& state, ComputeRenderer& renderer, const std::string& path, const char* customToast = nullptr) {
+  if (path.empty()) return false;
+  ImportedMesh m;
+  std::string err;
+  if (!loadImportedMesh(path, m, err, 2.0f)) {
+    state.statusMsg = "Mesh import failed: " + err;
+    return false;
+  }
+  m.id = state.allocId();
+  std::string nm = m.name;
+  state.importedMeshes.push_back(std::move(m));
+  state.selMeshId = state.importedMeshes.back().id;
+  state.selId = -1;
+  state.projectDirty = true;
+  renderer.resetAccum();
+  state.renderDirty = true;
+  state.statusMsg = customToast ? customToast : ("Imported mesh: " + nm);
+  return true;
+}
+
+static void requestSceneTransition(UiContext& ui, SceneState& state, TextureBank& texBank, int action, const std::string& path = "", ComputeRenderer* renderer = nullptr) {
   if (state.projectDirty) {
     ui.pendingAction = action;
     ui.pendingOpenPath = path;
@@ -282,14 +313,19 @@ static void requestSceneTransition(UiContext& ui, SceneState& state, TextureBank
   }
   if (action == 1) {
     state.ops.clear(); state.selId = -1; state.nextUid = 1;
+    clearImportedMeshesWithGpu(state, renderer);
     state.lastSnap.clear(); state.undoStack.clear(); state.redoStack.clear();
     ui.currentProjectPath.clear();
     state.projectDirty = false; ui.autosaveDirty = false; ui.suppressDirtyMark = true;
+    if (renderer) renderer->resetAccum();
     state.sceneDirty = state.renderDirty = true;
     state.statusMsg = "New empty project.";
   } else if (action == 2 || action == 4) {
+    clearImportedMeshesWithGpu(state, renderer);
     performProjectOpen(ui, state, texBank, path);
+    if (renderer) renderer->resetAccum();
   } else if (action >= 5 && action <= 9) {
+    clearImportedMeshesWithGpu(state, renderer);
     if (action == 5) state.loadPresetTokamak();
     else if (action == 6) state.loadPresetBug();
     else if (action == 7) state.loadPresetCube();
@@ -297,6 +333,7 @@ static void requestSceneTransition(UiContext& ui, SceneState& state, TextureBank
     else state.loadPresetArch();
     ui.currentProjectPath.clear();
     state.projectDirty = false; ui.autosaveDirty = false; ui.suppressDirtyMark = true;
+    if (renderer) renderer->resetAccum();
   }
 }
 
@@ -1107,8 +1144,19 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
     }
   }
 
-  if (ui.triggerNewProject) { ui.triggerNewProject = false; requestSceneTransition(ui, state, texBank, 1); }
-  if (ui.triggerOpenProject) { ui.triggerOpenProject = false; requestSceneTransition(ui, state, texBank, 2); }
+  {
+    std::string doneGlb, doneErr;
+    if (ui.aiWorker.pollCompletion(doneGlb, doneErr)) {
+      if (!doneErr.empty()) {
+        state.statusMsg = doneErr;
+      } else if (!doneGlb.empty()) {
+        importExternalMeshAction(state, renderer, doneGlb, "Imported AI 3D draft.");
+      }
+    }
+  }
+
+  if (ui.triggerNewProject) { ui.triggerNewProject = false; requestSceneTransition(ui, state, texBank, 1, "", &renderer); }
+  if (ui.triggerOpenProject) { ui.triggerOpenProject = false; requestSceneTransition(ui, state, texBank, 2, "", &renderer); }
   if (ui.triggerSaveProject) { ui.triggerSaveProject = false; performProjectSave(ui, state, texBank, false); }
   if (ui.triggerSaveProjectAs) { ui.triggerSaveProjectAs = false; performProjectSave(ui, state, texBank, true); }
 
@@ -1129,27 +1177,31 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
     ImGui::SameLine(0, 12);
 
     if (ImGui::BeginMenu("File")) {
-      if (ImGui::MenuItem("New Project", "Ctrl+N")) requestSceneTransition(ui, state, texBank, 1);
-      if (ImGui::MenuItem("Open Project...", "Ctrl+O")) requestSceneTransition(ui, state, texBank, 2);
+      if (ImGui::MenuItem("New Project", "Ctrl+N")) requestSceneTransition(ui, state, texBank, 1, "", &renderer);
+      if (ImGui::MenuItem("Open Project...", "Ctrl+O")) requestSceneTransition(ui, state, texBank, 2, "", &renderer);
       if (ImGui::MenuItem("Save Project", "Ctrl+S")) performProjectSave(ui, state, texBank, false);
       if (ImGui::MenuItem("Save Project As...", "Ctrl+Shift+S")) performProjectSave(ui, state, texBank, true);
       if (ImGui::BeginMenu("Recent Files", !ui.recentFiles.empty())) {
         for (const auto& rf : ui.recentFiles) {
-          if (ImGui::MenuItem(rf.c_str())) requestSceneTransition(ui, state, texBank, 4, rf);
+          if (ImGui::MenuItem(rf.c_str())) requestSceneTransition(ui, state, texBank, 4, rf, &renderer);
         }
         ImGui::EndMenu();
       }
       ImGui::Separator();
       if (ImGui::BeginMenu("New Preset")) {
-        if (ImGui::MenuItem("Tokamak Fusion Core")) requestSceneTransition(ui, state, texBank, 5);
-        if (ImGui::MenuItem("Sculpted Bug Character")) requestSceneTransition(ui, state, texBank, 6);
-        if (ImGui::MenuItem("CSG Cube")) requestSceneTransition(ui, state, texBank, 7);
-        if (ImGui::MenuItem("Studio Glass & Neon")) requestSceneTransition(ui, state, texBank, 8);
-        if (ImGui::MenuItem("Architectural Arch")) requestSceneTransition(ui, state, texBank, 9);
+        if (ImGui::MenuItem("Tokamak Fusion Core")) requestSceneTransition(ui, state, texBank, 5, "", &renderer);
+        if (ImGui::MenuItem("Sculpted Bug Character")) requestSceneTransition(ui, state, texBank, 6, "", &renderer);
+        if (ImGui::MenuItem("CSG Cube")) requestSceneTransition(ui, state, texBank, 7, "", &renderer);
+        if (ImGui::MenuItem("Studio Glass & Neon")) requestSceneTransition(ui, state, texBank, 8, "", &renderer);
+        if (ImGui::MenuItem("Architectural Arch")) requestSceneTransition(ui, state, texBank, 9, "", &renderer);
         ImGui::EndMenu();
       }
       ImGui::Separator();
       if (ImGui::MenuItem("Add 3D Text Shape")) addTextShape(state, texBank);
+      if (ImGui::MenuItem("Import Mesh (.glb, .obj)...")) {
+        std::string p = openLoadDialog("3D Mesh (*.glb;*.obj;*.gltf)\0*.glb;*.obj;*.gltf\0All Files (*.*)\0*.*\0");
+        if (!p.empty()) importExternalMeshAction(state, renderer, p);
+      }
       if (ImGui::MenuItem("Import Transparent PNG (Extrude 3D)...")) importPngShape(state, texBank);
       if (ImGui::MenuItem("Apply Graphic / Texture to Selected...")) applyDecalToSelected(state, texBank, state.selected());
       ImGui::Separator();
@@ -1261,14 +1313,14 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       ImGui::PushID(state.ops[i].id);
       drawMiniIcon(texBank, 8, 14, ImVec4(0.92f, 0.65f, 0.32f, 1.0f));
       ImGui::SameLine(0, 4);
-      if (ImGui::Selectable(state.ops[i].name.c_str(), isSel)) state.selId = state.ops[i].id;
+      if (ImGui::Selectable(state.ops[i].name.c_str(), isSel)) { state.selId = state.ops[i].id; state.selMeshId = -1; }
       ImGui::PopID();
     }
     ImGui::EndChild();
 
     // Strokes section (000, 001, ... with Eye + mini primitive icon + [sub]/[int]/[pnt])
     ImGui::TextDisabled("Strokes (%d)", (int)state.ops.size());
-    ImGui::BeginChild("##strokes", ImVec2(0, 0), true);
+    ImGui::BeginChild("##strokes", ImVec2(0, state.importedMeshes.empty() ? 0.0f : -130.0f * ui.uiScale), true);
     for (int i = 0; i < (int)state.ops.size(); i++) {
       Shape& s = state.ops[i];
       ImGui::PushID(s.id);
@@ -1281,7 +1333,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       ImGui::SameLine(0, 4);
       char lbl[96];
       std::snprintf(lbl, sizeof(lbl), "%03d %s %s", i, s.name.c_str(), s.type == SHAPE_GROUP ? "" : CSG_SHORT[s.op]);
-      if (ImGui::Selectable(lbl, s.id == state.selId)) state.selId = s.id;
+      if (ImGui::Selectable(lbl, s.id == state.selId)) { state.selId = s.id; state.selMeshId = -1; }
       if (ImGui::BeginPopupContextItem("##row_ctx")) {
         drawShapeContextItems(state, texBank, i);
         ImGui::EndPopup();
@@ -1293,6 +1345,56 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       ImGui::PopID();
     }
     ImGui::EndChild();
+
+    if (!state.importedMeshes.empty()) {
+      ImGui::TextDisabled("Imported Meshes (%d)", (int)state.importedMeshes.size());
+      ImGui::BeginChild("##imported_meshes", ImVec2(0, 0), true);
+      int deleteIdx = -1;
+      for (int i = 0; i < (int)state.importedMeshes.size(); i++) {
+        ImportedMesh& m = state.importedMeshes[i];
+        ImGui::PushID(m.id);
+        if (iconButton(texBank, "##mvis", 14, 13, m.vis, "Toggle Visibility")) {
+          m.vis = !m.vis;
+          renderer.resetAccum();
+          state.renderDirty = true;
+          state.projectDirty = true;
+        }
+        ImGui::SameLine(0, 4);
+        if (ImGui::SmallButton(m.referenceTint ? "Ref*" : "Ref")) {
+          m.referenceTint = !m.referenceTint;
+          renderer.resetAccum();
+          state.renderDirty = true;
+          state.projectDirty = true;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Reference Tint (translucent overlay)");
+        ImGui::SameLine(0, 4);
+        if (ImGui::SmallButton("X")) {
+          deleteIdx = i;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove Imported Mesh");
+        ImGui::SameLine(0, 4);
+        std::string mlbl = m.missingAsset ? (m.name + " [MISSING]") : m.name;
+        if (m.missingAsset) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.35f, 0.35f, 1.0f));
+        if (ImGui::Selectable(mlbl.c_str(), m.id == state.selMeshId)) {
+          state.selMeshId = m.id;
+          state.selId = -1;
+        }
+        if (m.missingAsset) ImGui::PopStyleColor();
+        ImGui::PopID();
+      }
+      if (deleteIdx >= 0) {
+        int delId = state.importedMeshes[deleteIdx].id;
+        renderer.releaseMeshGpu(state.importedMeshes[deleteIdx]);
+        state.importedMeshes.erase(state.importedMeshes.begin() + deleteIdx);
+        if (state.selMeshId == delId) {
+          state.selMeshId = state.importedMeshes.empty() ? -1 : state.importedMeshes.back().id;
+        }
+        renderer.resetAccum();
+        state.renderDirty = true;
+        state.projectDirty = true;
+      }
+      ImGui::EndChild();
+    }
     ImGui::End();
 
     // =========================================================================
@@ -1549,6 +1651,75 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
         }
       }
     }
+
+    ImGui::Separator();
+    if (ImGui::CollapsingHeader("AI Image-to-3D (Beta)")) {
+      const AiWorkerEnv& env = ui.aiWorker.env();
+      bool pyReady = env.workerFound && !env.pythonExePath.empty();
+      if (ImGui::SmallButton("Refresh##ai_ref")) {
+        ui.aiWorker.detectEnvironment(ui.exeDir);
+      }
+      ImGui::SameLine();
+      if (pyReady) {
+        ImGui::TextColored(ImVec4(0.40f, 0.85f, 0.45f, 1.0f), "%s",
+          env.venvPythonFound ? "Worker Ready (.venv)" : "Worker Ready (System Python)");
+      } else {
+        ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.30f, 1.0f), "Setup Required");
+      }
+      if (!env.weightsNote.empty()) {
+        ImGui::TextWrapped("%s", env.weightsNote.c_str());
+      }
+      if (!pyReady) {
+        ImGui::TextWrapped("Setup local TripoSR (~6 GB GPU VRAM recommended):\n"
+                           "1. python -m venv plugins/ai_worker/.venv\n"
+                           "2. plugins\\ai_worker\\.venv\\Scripts\\activate\n"
+                           "3. pip install torch (CUDA) + pip install -r plugins/ai_worker/requirements.txt");
+      }
+
+      if (ImGui::Button("Choose Image...##ai_pick", ImVec2(-1, 0))) {
+        std::string p = openLoadDialog("Images (*.png;*.jpg;*.jpeg;*.webp;*.bmp)\0*.png;*.jpg;*.jpeg;*.webp;*.bmp\0All Files (*.*)\0*.*\0");
+        if (!p.empty()) std::snprintf(ui.aiImgPath, sizeof(ui.aiImgPath), "%s", p.c_str());
+      }
+      if (ui.aiImgPath[0] != '\0') {
+        std::string fn = std::filesystem::path(ui.aiImgPath).filename().string();
+        ImGui::TextDisabled("Image: %s", fn.c_str());
+      } else {
+        ImGui::TextDisabled("No image selected.");
+      }
+
+      const char* devItems[] = { "CUDA (~6GB VRAM)", "CPU (Slow)" };
+      ImGui::Combo("Device##ai_dev", &ui.aiDeviceIdx, devItems, 2);
+      ImGui::Checkbox("Remove Background##ai_rembg", &ui.aiRemoveBg);
+
+      if (ui.aiWorker.isRunning()) {
+        ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.35f, 1.0f), "%s", ui.aiWorker.statusText().c_str());
+        ImGui::Text("Elapsed: %.1fs", ui.aiWorker.elapsedSec());
+        if (ImGui::Button("Cancel##ai_cancel", ImVec2(-1, 0))) {
+          ui.aiWorker.cancel();
+        }
+      } else {
+        bool canRun = pyReady && ui.aiImgPath[0] != '\0';
+        if (!canRun) ImGui::BeginDisabled();
+        if (ImGui::Button("Generate 3D Draft##ai_run", ImVec2(-1, 0))) {
+          std::error_code ec;
+          std::string baseDir = ui.exeDir.empty() ? "." : ui.exeDir;
+          std::string outDir = baseDir + "/ai_drafts";
+          std::filesystem::create_directories(outDir, ec);
+          auto ts = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+          std::string outGlb = outDir + "/draft_" + std::to_string(ts) + ".glb";
+          ui.aiWorker.startGeneration(ui.aiImgPath, outGlb, ui.aiDeviceIdx == 0, ui.aiRemoveBg, 256);
+        }
+        if (!canRun) ImGui::EndDisabled();
+      }
+
+      std::string errTxt = ui.aiWorker.lastError();
+      if (!errTxt.empty()) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.35f, 0.35f, 1.0f));
+        ImGui::TextWrapped("%s", errTxt.c_str());
+        ImGui::PopStyleColor();
+      }
+    }
     ImGui::End();
 
     // =========================================================================
@@ -1600,6 +1771,26 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
 
       if (chg) state.sceneDirty = state.renderDirty = true;
       if (ImGui::IsItemDeactivatedAfterEdit()) state.commitUndo();
+    } else if (ImportedMesh* m = state.selectedMesh()) {
+      bool chg = false;
+      ImGui::Separator();
+      ImGui::TextColored(ImVec4(0.95f, 0.70f, 0.35f, 1.0f), "Mesh: %s", m->name.c_str());
+      chg |= rayAxisVec3("Position", m->pos, 0.01f, -8.0f, 8.0f, 0.0f, state);
+      chg |= rayAxisVec3("Rotation", m->rot, 0.5f, -180.0f, 180.0f, 0.0f, state);
+      chg |= rayAxisVec3("Scale", m->scale, 0.01f, 0.05f, 10.0f, 1.0f, state);
+      if (ImGui::Button("Reset Transform", ImVec2(-1, 0))) {
+        m->pos = {0.0f, -1.0f, 0.0f};
+        m->rot = {0.0f, 0.0f, 0.0f};
+        m->scale = {1.0f, 1.0f, 1.0f};
+        chg = true;
+      }
+      chg |= ImGui::Checkbox("Visible##mesh_vis", &m->vis);
+      chg |= ImGui::Checkbox("Reference Tint##mesh_ref", &m->referenceTint);
+      if (chg) {
+        renderer.resetAccum();
+        state.renderDirty = true;
+        state.projectDirty = true;
+      }
     }
 
     ImGui::Separator();
@@ -1637,6 +1828,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
         if (o->procMat > 0) chg |= raySliderFloat(texBank, "Proc Scale", o->procScale, 0.2f, 6.0f, 1.0f, state);
 
         ImGui::TextDisabled("Material Presets");
+        ImGui::PushID("mat_presets");
         float pbw = (ImGui::GetContentRegionAvail().x - 10.0f) / 3.0f;
         auto matPreset = [&](const char* lbl, int pm, Vec3 c, float rgh, float met, float coat, float shn) {
           if (ImGui::Button(lbl, ImVec2(pbw, 0.0f))) {
@@ -1651,9 +1843,11 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
         matPreset("Metal",   4, {0.78f, 0.79f, 0.82f}, 0.24f, 0.96f, 0.0f, 0.0f); ImGui::SameLine(0, 5);
         matPreset("Painted", 5, {0.72f, 0.22f, 0.16f}, 0.28f, 0.0f, 0.85f, 0.0f); ImGui::SameLine(0, 5);
         matPreset("Plastic", 6, {0.22f, 0.58f, 0.78f}, 0.32f, 0.0f, 0.15f, 0.0f);
+        ImGui::PopID();
       }
       if (ImGui::CollapsingHeader("Surface Graphic", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::TextDisabled("Default Textures (10)");
+        ImGui::PushID("def_tex");
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f, 5.0f));
         ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.5f, 0.5f));
         float bw = (ImGui::GetContentRegionAvail().x - 5.0f) * 0.5f;
@@ -1679,6 +1873,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
           if ((i % 2) == 0) ImGui::SameLine(0, 5.0f);
         }
         ImGui::PopStyleVar(2);
+        ImGui::PopID();
         ImGui::Spacing();
         if (ImGui::Button("+ Custom PNG / JPG...", ImVec2(-1, 0))) applyDecalToSelected(state, texBank, o);
         if (o->decSlot >= 0) {
@@ -1946,7 +2141,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       ui.pendingOpenPath.clear();
       if (act == 3) { ui.allowForceClose = true; return; }
       state.projectDirty = false;
-      requestSceneTransition(ui, state, texBank, act, path);
+      requestSceneTransition(ui, state, texBank, act, path, &renderer);
     };
     if (ImGui::Button("Save", ImVec2(100, 0))) {
       if (performProjectSave(ui, state, texBank, false)) {

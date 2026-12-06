@@ -31,16 +31,19 @@ public:
   }
   double measureDisplayPassMs(bool denoise, float exposure = 0.0f, int toneMapper = 0);
   const char* denoiserBackendName() const { return m_oidn.available() ? "oidn" : "aov_bilateral"; }
+  void releaseMeshGpu(ImportedMesh& mesh);
 
 private:
   GLuint compileShader(GLenum type, const std::string& path, std::string& errOut, const std::string& extraDefine = "");
   void updatePresentTexture();
   bool runOidnDenoise();
   void drawDisplayPass(GLuint colorTex, bool denoise, float exposure, int toneMapper, int viewW, int viewH);
+  void renderImportedMeshes(SceneState& state, int winW, int winH, float panelOffsetPx);
   std::string m_shaderDir;
   GLuint m_compProg = 0;
   GLuint m_modelCompProg = 0;
   GLuint m_dispProg = 0;
+  GLuint m_meshProg = 0;
   GLuint m_vao = 0;
   GLuint m_accumTex = 0;
   GLuint m_albedoTex = 0;
@@ -93,4 +96,10 @@ private:
   struct {
     GLint uTex = -1, uAlbedoTex = -1, uNormalTex = -1, uDenoise = -1, uToneMapper = -1, uExposure = -1, uRes = -1;
   } m_du;
+  struct {
+    GLint uRot = -1, uPos = -1, uScale = -1, uCam = -1, uTarget = -1, uRes = -1;
+    GLint uPanelOffX = -1, uFocal = -1, uOrthoScale = -1, uOrtho = -1;
+    GLint uBaseTex = -1, uHasTex = -1, uSun = -1, uSunCol = -1, uSunI = -1, uSky = -1;
+    GLint uRefTint = -1, uSelected = -1, uExposure = -1, uToneMapper = -1;
+  } m_meshU;
 };

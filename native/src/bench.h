@@ -23,3 +23,6 @@ int runUiDpiTestCli();
 
 // CLI unit test verifying 3-level nested rotated group gizmo transforms match flattenScene().
 int runGroupGizmoTestCli();
+
+// CLI unit test verifying external mesh loading (.obj/.glb), normalization, .blendray persistence, and missing-asset handling.
+int runMeshImportTestCli(const std::string& exeDir);

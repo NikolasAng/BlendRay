@@ -1,4 +1,5 @@
 #include "project.h"
+#include "mesh_asset.h"
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -402,7 +403,26 @@ std::string serializeProjectJson(const SceneState& state, const TextureBank& tex
     o << "      \"sheen\": " << fmtF(s.sheen) << "\n";
     o << "    }" << (idx + 1 < state.ops.size() ? "," : "") << "\n";
   }
-  o << "  ]\n";
+  o << "  ]";
+  if (!state.importedMeshes.empty()) {
+    o << ",\n  \"imported_meshes\": [\n";
+    for (size_t idx = 0; idx < state.importedMeshes.size(); idx++) {
+      const ImportedMesh& m = state.importedMeshes[idx];
+      o << "    {\n";
+      o << "      \"id\": " << m.id << ",\n";
+      o << "      \"name\": " << jStr(m.name) << ",\n";
+      o << "      \"path\": " << jStr(makeRel(m.sourcePath)) << ",\n";
+      o << "      \"vis\": " << (m.vis ? "true" : "false") << ",\n";
+      o << "      \"referenceTint\": " << (m.referenceTint ? "true" : "false") << ",\n";
+      o << "      \"pos\": " << fmtV3(m.pos) << ",\n";
+      o << "      \"rot\": " << fmtV3(m.rot) << ",\n";
+      o << "      \"scale\": " << fmtV3(m.scale) << "\n";
+      o << "    }" << (idx + 1 < state.importedMeshes.size() ? "," : "") << "\n";
+    }
+    o << "  ]\n";
+  } else {
+    o << "\n";
+  }
   o << "}\n";
   return o.str();
 }
@@ -613,11 +633,44 @@ bool loadProjectFile(const std::string& path, SceneState& state, TextureBank& te
       nextState.ops.push_back(std::move(s));
     }
   }
+  int missingMeshes = 0;
+  if (auto* meshes = root.get("imported_meshes"); meshes && meshes->kind == JVal::JArr) {
+    for (const auto& j : meshes->arr) {
+      std::string relPath = j.get("path") ? j.get("path")->asS() : "";
+      std::string resolved = resolveAsset(relPath);
+      ImportedMesh m;
+      std::string mErr;
+      if (!resolved.empty() && loadImportedMesh(resolved, m, mErr)) {
+        m.missingAsset = false;
+      } else {
+        m.missingAsset = true;
+        m.sourcePath = resolved.empty() ? relPath : resolved;
+        missingMeshes++;
+        std::fprintf(stderr, "Warning: missing external mesh asset '%s' (%s)\n", m.sourcePath.c_str(), mErr.c_str());
+      }
+      int parsedId = j.get("id") ? j.get("id")->asI(-1) : -1;
+      m.id = (parsedId >= 0) ? parsedId : nextState.allocId();
+      maxId = std::max(maxId, m.id);
+      if (auto* v = j.get("name")) m.name = v->asS(m.name.empty() ? "Mesh" : m.name);
+      if (auto* v = j.get("vis")) m.vis = v->asB(true);
+      if (auto* v = j.get("referenceTint")) m.referenceTint = v->asB(false);
+      if (auto* v = j.get("pos")) m.pos = v->asVec3(m.pos);
+      if (auto* v = j.get("rot")) m.rot = v->asVec3(m.rot);
+      if (auto* v = j.get("scale")) m.scale = v->asVec3(m.scale);
+      m.gpuDirty = true;
+      nextState.importedMeshes.push_back(std::move(m));
+    }
+  }
+
   nextState.nextUid = std::max(nextState.nextUid, maxId + 1);
   nextState.lastSnap = nextState.ops;
   nextState.undoStack.clear();
   nextState.redoStack.clear();
   nextState.sceneDirty = nextState.renderDirty = true;
+  if (missingMeshes > 0) {
+    nextState.statusMsg = "Warning: " + std::to_string(missingMeshes) + " external mesh file(s) missing on disk.";
+    errOut = nextState.statusMsg;
+  }
 
   if (!nextState.G.hdriPath.empty()) {
     std::string hErr;

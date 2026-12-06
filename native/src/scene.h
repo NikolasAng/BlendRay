@@ -189,6 +189,38 @@ struct TransformClip {
   float rnd = 0.0f;
 };
 
+struct ImportedMesh {
+  int id = 0;
+  std::string name = "Mesh";
+  std::string sourcePath;
+  std::string texturePath;
+  bool vis = true;
+  bool referenceTint = false;
+  bool missingAsset = false;
+
+  Vec3 pos = {0.0f, -1.0f, 0.0f};
+  Vec3 rot = {0.0f, 0.0f, 0.0f};
+  Vec3 scale = {1.0f, 1.0f, 1.0f};
+
+  std::vector<float> positions; // 3 * vertexCount
+  std::vector<float> normals;   // 3 * vertexCount
+  std::vector<float> uvs;       // 2 * vertexCount
+  std::vector<float> colors;    // 4 * vertexCount (linear/sRGB vertex RGBA, default 1,1,1,1)
+  std::vector<uint32_t> indices;
+
+  Vec3 aabbMin = {0, 0, 0};
+  Vec3 aabbMax = {0, 0, 0};
+
+  int texW = 0, texH = 0;
+  std::vector<uint8_t> texRgba;
+
+  unsigned int vao = 0;
+  unsigned int vbo = 0;
+  unsigned int ebo = 0;
+  unsigned int glTex = 0;
+  bool gpuDirty = true;
+};
+
 struct MaterialClip {
   bool valid = false;
   Vec3 col = {0.8f,0.8f,0.8f};
@@ -206,6 +238,8 @@ struct SceneState {
   std::vector<Shape> ops;
   int selId = -1;
   int nextUid = 1;
+  std::vector<ImportedMesh> importedMeshes;
+  int selMeshId = -1;
   Settings G;
   Camera cam;
   int gizmoMode = 0;         // 0: Move, 1: Scale, 2: Rotate, 3: Free Surface Move
@@ -230,6 +264,11 @@ struct SceneState {
 
   Shape* selected() {
     for (auto& s : ops) if (s.id == selId) return &s;
+    return nullptr;
+  }
+
+  ImportedMesh* selectedMesh() {
+    for (auto& m : importedMeshes) if (m.id == selMeshId) return &m;
     return nullptr;
   }
 

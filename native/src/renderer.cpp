@@ -87,6 +87,25 @@ bool ComputeRenderer::init(const std::string& shaderDir, std::string& errOut) {
     return false;
   }
 
+  GLuint mvs = compileShader(GL_VERTEX_SHADER, shaderDir + "/mesh.vert", errOut);
+  if (!mvs) return false;
+  GLuint mfs = compileShader(GL_FRAGMENT_SHADER, shaderDir + "/mesh.frag", errOut);
+  if (!mfs) { glf.DeleteShader(mvs); return false; }
+  m_meshProg = glf.CreateProgram();
+  glf.AttachShader(m_meshProg, mvs);
+  glf.AttachShader(m_meshProg, mfs);
+  glf.LinkProgram(m_meshProg);
+  glf.DeleteShader(mvs);
+  glf.DeleteShader(mfs);
+  glf.GetProgramiv(m_meshProg, GL_LINK_STATUS, &ok);
+  if (!ok) {
+    GLint len = 0; glf.GetProgramiv(m_meshProg, GL_INFO_LOG_LENGTH, &len);
+    std::string log(len > 0 ? len : 1, '\0');
+    glf.GetProgramInfoLog(m_meshProg, len, nullptr, log.data());
+    errOut = "Mesh link error:\n" + log;
+    return false;
+  }
+
   glf.GenVertexArrays(1, &m_vao);
   glf.GenBuffers(1, &m_ssbo);
   glf.BindBuffer(GL_SHADER_STORAGE_BUFFER, m_ssbo);
@@ -140,6 +159,19 @@ bool ComputeRenderer::init(const std::string& shaderDir, std::string& errOut) {
   m_du.uExposure = glf.GetUniformLocation(m_dispProg, "uExposure");
   m_du.uRes = glf.GetUniformLocation(m_dispProg, "uRes");
 
+  {
+    auto mu = [&](const char* n) { return glf.GetUniformLocation(m_meshProg, n); };
+    m_meshU.uRot = mu("uRot"); m_meshU.uPos = mu("uPos"); m_meshU.uScale = mu("uScale");
+    m_meshU.uCam = mu("uCam"); m_meshU.uTarget = mu("uTarget"); m_meshU.uRes = mu("uRes");
+    m_meshU.uPanelOffX = mu("uPanelOffX"); m_meshU.uFocal = mu("uFocal");
+    m_meshU.uOrthoScale = mu("uOrthoScale"); m_meshU.uOrtho = mu("uOrtho");
+    m_meshU.uBaseTex = mu("uBaseTex"); m_meshU.uHasTex = mu("uHasTex");
+    m_meshU.uSun = mu("uSun"); m_meshU.uSunCol = mu("uSunCol");
+    m_meshU.uSunI = mu("uSunI"); m_meshU.uSky = mu("uSky");
+    m_meshU.uRefTint = mu("uRefTint"); m_meshU.uSelected = mu("uSelected");
+    m_meshU.uExposure = mu("uExposure"); m_meshU.uToneMapper = mu("uToneMapper");
+  }
+
   resize(1280, 720, 1.0f);
   return true;
 }
@@ -154,13 +186,14 @@ void ComputeRenderer::shutdown() {
   if (m_compProg) glf.DeleteProgram(m_compProg);
   if (m_modelCompProg) glf.DeleteProgram(m_modelCompProg);
   if (m_dispProg) glf.DeleteProgram(m_dispProg);
+  if (m_meshProg) glf.DeleteProgram(m_meshProg);
   if (m_vao) glf.DeleteVertexArrays(1, &m_vao);
   if (m_ssbo) glf.DeleteBuffers(1, &m_ssbo);
   if (m_accumTex) glDeleteTextures(1, &m_accumTex);
   if (m_albedoTex) glDeleteTextures(1, &m_albedoTex);
   if (m_normalTex) glDeleteTextures(1, &m_normalTex);
   if (m_denoisedTex) glDeleteTextures(1, &m_denoisedTex);
-  m_compProg = m_modelCompProg = m_dispProg = m_vao = m_ssbo = m_accumTex = m_albedoTex = m_normalTex = m_denoisedTex = m_presentTex = m_accumFbo = m_exportFbo = m_exportTex = m_tileTimerQuery = 0;
+  m_compProg = m_modelCompProg = m_dispProg = m_meshProg = m_vao = m_ssbo = m_accumTex = m_albedoTex = m_normalTex = m_denoisedTex = m_presentTex = m_accumFbo = m_exportFbo = m_exportTex = m_tileTimerQuery = 0;
   m_exportW = m_exportH = m_presentW = m_presentH = 0;
   m_hasPresent = false;
   m_denoisedValid = false;
@@ -168,6 +201,7 @@ void ComputeRenderer::shutdown() {
   m_cu = {};
   m_mu = {};
   m_du = {};
+  m_meshU = {};
 }
 
 void ComputeRenderer::updatePresentTexture() {
@@ -444,6 +478,9 @@ void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int 
     }
     glViewport(0, 0, winW, winH);
     drawDisplayPass(showTex, denoiseOn && !usedOidn, G.exposure, G.toneMapper, winW, winH);
+    if (!state.importedMeshes.empty()) {
+      renderImportedMeshes(state, winW, winH, panelOffsetPx);
+    }
   }
 }
 
@@ -587,4 +624,130 @@ double ComputeRenderer::measureDisplayPassMs(bool denoise, float exposure, int t
   glf.GetQueryObjectui64v(m_tileTimerQuery, GL_QUERY_RESULT, &ns);
   glf.BindFramebuffer(GL_FRAMEBUFFER, 0);
   return (double)ns / 1e6;
+}
+
+void ComputeRenderer::releaseMeshGpu(ImportedMesh& m) {
+  if (m.glTex) { GLuint t = m.glTex; glDeleteTextures(1, &t); m.glTex = 0; }
+  if (m.ebo)   { GLuint b = m.ebo;   glf.DeleteBuffers(1, &b); m.ebo = 0; }
+  if (m.vbo)   { GLuint b = m.vbo;   glf.DeleteBuffers(1, &b); m.vbo = 0; }
+  if (m.vao)   { GLuint v = m.vao;   glf.DeleteVertexArrays(1, &v); m.vao = 0; }
+  m.gpuDirty = true;
+}
+
+void ComputeRenderer::renderImportedMeshes(SceneState& state, int winW, int winH, float panelOffsetPx) {
+  if (!m_meshProg) return;
+  bool anyVisible = false;
+  for (auto& m : state.importedMeshes) {
+    if (m.vis && !m.missingAsset && !m.positions.empty() && !m.indices.empty()) { anyVisible = true; break; }
+  }
+  if (!anyVisible) return;
+
+  const Settings& G = state.G;
+  constexpr float D2R = 3.14159265359f / 180.0f;
+  float e = G.el * D2R, a = G.az * D2R;
+  CamBasis C = getCameraBasis(state.cam);
+  Vec3 sunCol = srgbToLinear(G.sunColor);
+
+  glClear(GL_DEPTH_BUFFER_BIT);
+  glEnable(GL_DEPTH_TEST);
+  glDepthFunc(GL_LESS);
+
+  glf.UseProgram(m_meshProg);
+  glf.Uniform3f(m_meshU.uCam, C.P.x, C.P.y, C.P.z);
+  glf.Uniform3f(m_meshU.uTarget, C.tgt.x, C.tgt.y, C.tgt.z);
+  glf.Uniform2f(m_meshU.uRes, (float)winW, (float)winH);
+  glf.Uniform1f(m_meshU.uPanelOffX, panelOffsetPx);
+  glf.Uniform1f(m_meshU.uFocal, fovToFocal(G.fov));
+  glf.Uniform1f(m_meshU.uOrthoScale, state.cam.dist * 0.65f);
+  glf.Uniform1i(m_meshU.uOrtho, G.ortho ? 1 : 0);
+  glf.Uniform3f(m_meshU.uSun, std::cos(e) * std::sin(a), std::sin(e), std::cos(e) * std::cos(a));
+  glf.Uniform3f(m_meshU.uSunCol, sunCol.x, sunCol.y, sunCol.z);
+  glf.Uniform1f(m_meshU.uSunI, G.sunI);
+  glf.Uniform1f(m_meshU.uSky, G.sky);
+  glf.Uniform1f(m_meshU.uExposure, G.exposure);
+  glf.Uniform1i(m_meshU.uToneMapper, G.toneMapper);
+
+  auto ensureGpu = [&](ImportedMesh& m) {
+    if (!m.gpuDirty && m.vao) return;
+    size_t vCount = m.positions.size() / 3;
+    std::vector<float> inter(vCount * 12);
+    for (size_t i = 0; i < vCount; i++) {
+      inter[i * 12 + 0] = m.positions[i * 3 + 0];
+      inter[i * 12 + 1] = m.positions[i * 3 + 1];
+      inter[i * 12 + 2] = m.positions[i * 3 + 2];
+      inter[i * 12 + 3] = (i * 3 + 2 < m.normals.size()) ? m.normals[i * 3 + 0] : 0.0f;
+      inter[i * 12 + 4] = (i * 3 + 2 < m.normals.size()) ? m.normals[i * 3 + 1] : 1.0f;
+      inter[i * 12 + 5] = (i * 3 + 2 < m.normals.size()) ? m.normals[i * 3 + 2] : 0.0f;
+      inter[i * 12 + 6] = (i * 2 + 1 < m.uvs.size()) ? m.uvs[i * 2 + 0] : 0.0f;
+      inter[i * 12 + 7] = (i * 2 + 1 < m.uvs.size()) ? m.uvs[i * 2 + 1] : 0.0f;
+      inter[i * 12 + 8]  = (i * 4 + 3 < m.colors.size()) ? m.colors[i * 4 + 0] : 1.0f;
+      inter[i * 12 + 9]  = (i * 4 + 3 < m.colors.size()) ? m.colors[i * 4 + 1] : 1.0f;
+      inter[i * 12 + 10] = (i * 4 + 3 < m.colors.size()) ? m.colors[i * 4 + 2] : 1.0f;
+      inter[i * 12 + 11] = (i * 4 + 3 < m.colors.size()) ? m.colors[i * 4 + 3] : 1.0f;
+    }
+    if (!m.vao) glf.GenVertexArrays(1, &m.vao);
+    if (!m.vbo) glf.GenBuffers(1, &m.vbo);
+    if (!m.ebo) glf.GenBuffers(1, &m.ebo);
+    glf.BindVertexArray(m.vao);
+    glf.BindBuffer(GL_ARRAY_BUFFER, m.vbo);
+    glf.BufferData(GL_ARRAY_BUFFER, inter.size() * sizeof(float), inter.data(), GL_STATIC_DRAW);
+    glf.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, m.ebo);
+    glf.BufferData(GL_ELEMENT_ARRAY_BUFFER, m.indices.size() * sizeof(uint32_t), m.indices.data(), GL_STATIC_DRAW);
+    GLsizei stride = 12 * sizeof(float);
+    glf.EnableVertexAttribArray(0); glf.VertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, (void*)0);
+    glf.EnableVertexAttribArray(1); glf.VertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, (void*)(3 * sizeof(float)));
+    glf.EnableVertexAttribArray(2); glf.VertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, stride, (void*)(6 * sizeof(float)));
+    glf.EnableVertexAttribArray(3); glf.VertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, stride, (void*)(8 * sizeof(float)));
+    glf.BindVertexArray(0);
+
+    if (!m.texRgba.empty() && m.texW > 0 && m.texH > 0) {
+      if (!m.glTex) glGenTextures(1, &m.glTex);
+      glBindTexture(GL_TEXTURE_2D, m.glTex);
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_SRGB8_ALPHA8, m.texW, m.texH, 0, GL_RGBA, GL_UNSIGNED_BYTE, m.texRgba.data());
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    }
+    m.gpuDirty = false;
+  };
+
+  auto drawPass = [&](bool drawRefTint) {
+    for (auto& m : state.importedMeshes) {
+      if (!m.vis || m.missingAsset || m.positions.empty() || m.indices.empty()) continue;
+      if (m.referenceTint != drawRefTint) continue;
+      ensureGpu(m);
+      Mat3 R = rotM(m.rot);
+      glf.UniformMatrix3fv(m_meshU.uRot, 1, GL_FALSE, R.m);
+      glf.Uniform3f(m_meshU.uPos, m.pos.x, m.pos.y, m.pos.z);
+      glf.Uniform3f(m_meshU.uScale, m.scale.x, m.scale.y, m.scale.z);
+      glf.Uniform1i(m_meshU.uRefTint, m.referenceTint ? 1 : 0);
+      glf.Uniform1i(m_meshU.uSelected, (m.id == state.selMeshId) ? 1 : 0);
+      if (m.glTex) {
+        glf.ActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, m.glTex);
+        glf.Uniform1i(m_meshU.uBaseTex, 0);
+        glf.Uniform1i(m_meshU.uHasTex, 1);
+      } else {
+        glf.Uniform1i(m_meshU.uHasTex, 0);
+      }
+      glf.BindVertexArray(m.vao);
+      glDrawElements(GL_TRIANGLES, (GLsizei)m.indices.size(), GL_UNSIGNED_INT, nullptr);
+    }
+  };
+
+  glDisable(GL_BLEND);
+  glDepthMask(GL_TRUE);
+  drawPass(false);
+
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glDepthMask(GL_FALSE);
+  drawPass(true);
+
+  glDepthMask(GL_TRUE);
+  glDisable(GL_BLEND);
+  glDisable(GL_DEPTH_TEST);
+  glf.BindVertexArray(0);
+  glf.UseProgram(0);
 }

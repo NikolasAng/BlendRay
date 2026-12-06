@@ -3,6 +3,8 @@
 #include "renderer.h"
 #include "schematics.h"
 #include "project.h"
+#include "mesh_asset.h"
+#include "exporter.h"
 #include "ui.h"
 #include "imgui.h"
 #include "stb_image.h"
@@ -781,4 +783,234 @@ int runGroupGizmoTestCli() {
   std::printf("GROUP_GIZMO_%s posErr=%.6f rotErr=%.6f roundTripPosErr=%.6f roundTripRotErr=%.6f\n",
               ok ? "PASS" : "FAIL", posErr0, rotErr0, posErr1, rotErr1);
   return ok ? 0 : 1;
+}
+
+int runMeshImportTestCli(const std::string& exeDir) {
+  fs::path tmpDir = fs::path(exeDir.empty() ? "." : exeDir) / "_mesh_import_test_tmp";
+  std::error_code ec;
+  fs::remove_all(tmpDir, ec);
+  fs::create_directories(tmpDir, ec);
+
+  auto cleanup = [&]() {
+    std::error_code cec;
+    fs::remove_all(tmpDir, cec);
+  };
+
+  // 1) Write deterministic 4x6x2 box centered at (5, 10, -3) with vertex colors and NO normals
+  fs::path objPath = tmpDir / "test_box.obj";
+  {
+    std::ofstream f(objPath);
+    if (!f) { std::fprintf(stderr, "MESH_IMPORT_FAIL cannot write test_box.obj\n"); cleanup(); return 1; }
+    // x in [3,7], y in [7,13], z in [-4,-2]
+    const float vx[8] = {3, 7, 7, 3, 3, 7, 7, 3};
+    const float vy[8] = {7, 7, 13, 13, 7, 7, 13, 13};
+    const float vz[8] = {-4, -4, -4, -4, -2, -2, -2, -2};
+    for (int i = 0; i < 8; i++) {
+      f << "v " << vx[i] << " " << vy[i] << " " << vz[i] << " 0.8 0.25 0.4\n";
+    }
+    const int q[6][4] = {
+      {1,4,3,2}, {5,6,7,8}, {1,2,6,5}, {3,4,8,7}, {2,3,7,6}, {4,1,5,8}
+    };
+    for (int i = 0; i < 6; i++) {
+      f << "f " << q[i][0] << " " << q[i][1] << " " << q[i][2] << " " << q[i][3] << "\n";
+    }
+  }
+
+  ImportedMesh objMesh;
+  std::string err;
+  if (!loadImportedMesh(objPath.string(), objMesh, err, 2.0f)) {
+    std::fprintf(stderr, "MESH_IMPORT_FAIL obj load failed: %s\n", err.c_str());
+    cleanup();
+    return 1;
+  }
+
+  float cx = 0.5f * (objMesh.aabbMin.x + objMesh.aabbMax.x);
+  float cz = 0.5f * (objMesh.aabbMin.z + objMesh.aabbMax.z);
+  float ex = objMesh.aabbMax.x - objMesh.aabbMin.x;
+  float ey = objMesh.aabbMax.y - objMesh.aabbMin.y;
+  float ez = objMesh.aabbMax.z - objMesh.aabbMin.z;
+  float maxExt = std::max({ex, ey, ez});
+  if (std::abs(cx) > 1e-4f || std::abs(cz) > 1e-4f || std::abs(objMesh.aabbMin.y) > 1e-4f ||
+      std::abs(maxExt - 2.0f) > 1e-4f ||
+      std::abs(ex - (4.0f / 3.0f)) > 1e-4f || std::abs(ey - 2.0f) > 1e-4f || std::abs(ez - (2.0f / 3.0f)) > 1e-4f) {
+    std::fprintf(stderr, "MESH_IMPORT_FAIL obj normalization mismatch: cx=%.5f cz=%.5f minY=%.5f ext=(%.5f,%.5f,%.5f)\n",
+                 cx, cz, objMesh.aabbMin.y, ex, ey, ez);
+    cleanup();
+    return 1;
+  }
+
+  if (objMesh.normals.size() != objMesh.positions.size() || objMesh.colors.size() != (objMesh.positions.size() / 3) * 4) {
+    std::fprintf(stderr, "MESH_IMPORT_FAIL obj attribute size mismatch\n");
+    cleanup();
+    return 1;
+  }
+  for (size_t i = 0; i + 2 < objMesh.normals.size(); i += 3) {
+    float nlen = std::sqrt(objMesh.normals[i] * objMesh.normals[i] +
+                           objMesh.normals[i + 1] * objMesh.normals[i + 1] +
+                           objMesh.normals[i + 2] * objMesh.normals[i + 2]);
+    if (std::abs(nlen - 1.0f) > 1e-4f) {
+      std::fprintf(stderr, "MESH_IMPORT_FAIL non-unit generated normal len=%.5f\n", nlen);
+      cleanup();
+      return 1;
+    }
+  }
+  if (std::abs(objMesh.colors[0] - 0.8f) > 1e-3f ||
+      std::abs(objMesh.colors[1] - 0.25f) > 1e-3f ||
+      std::abs(objMesh.colors[2] - 0.4f) > 1e-3f ||
+      std::abs(objMesh.colors[3] - 1.0f) > 1e-3f) {
+    std::fprintf(stderr, "MESH_IMPORT_FAIL vertex color mismatch: %.3f %.3f %.3f %.3f\n",
+                 objMesh.colors[0], objMesh.colors[1], objMesh.colors[2], objMesh.colors[3]);
+    cleanup();
+    return 1;
+  }
+
+  // 2) Export a non-unit GLB via exportGlbFile and verify loadImportedMesh normalization
+  MeshData md;
+  md.P = {
+    -2.0f, 4.0f, -1.0f,
+     6.0f, 4.0f, -1.0f,
+     2.0f, 8.0f,  1.0f
+  };
+  md.Col = {
+    1.0f, 0.2f, 0.2f,
+    0.2f, 1.0f, 0.2f,
+    0.2f, 0.2f, 1.0f
+  };
+  md.T = {0, 1, 2};
+  md.nv = 3;
+  fs::path glbPath = tmpDir / "test_tri.glb";
+  if (!exportGlbFile(md, glbPath.string())) {
+    std::fprintf(stderr, "MESH_IMPORT_FAIL exportGlbFile failed\n");
+    cleanup();
+    return 1;
+  }
+  ImportedMesh glbMesh;
+  if (!loadImportedMesh(glbPath.string(), glbMesh, err, 2.0f)) {
+    std::fprintf(stderr, "MESH_IMPORT_FAIL glb load failed: %s\n", err.c_str());
+    cleanup();
+    return 1;
+  }
+  float gcx = 0.5f * (glbMesh.aabbMin.x + glbMesh.aabbMax.x);
+  float gcz = 0.5f * (glbMesh.aabbMin.z + glbMesh.aabbMax.z);
+  float gMax = std::max({glbMesh.aabbMax.x - glbMesh.aabbMin.x,
+                         glbMesh.aabbMax.y - glbMesh.aabbMin.y,
+                         glbMesh.aabbMax.z - glbMesh.aabbMin.z});
+  if (std::abs(gcx) > 1e-4f || std::abs(gcz) > 1e-4f ||
+      std::abs(glbMesh.aabbMin.y) > 1e-4f || std::abs(gMax - 2.0f) > 1e-4f) {
+    std::fprintf(stderr, "MESH_IMPORT_FAIL glb normalization failed\n");
+    cleanup();
+    return 1;
+  }
+
+  // 3) Verify missing and corrupt/empty files return false with non-empty error
+  ImportedMesh badMesh;
+  std::string badErr;
+  if (loadImportedMesh((tmpDir / "does_not_exist.glb").string(), badMesh, badErr, 2.0f) || badErr.empty()) {
+    std::fprintf(stderr, "MESH_IMPORT_FAIL missing file check failed\n");
+    cleanup();
+    return 1;
+  }
+  fs::path corruptObj = tmpDir / "corrupt.obj";
+  { std::ofstream f(corruptObj); f << "# empty/no geometry\n"; }
+  badErr.clear();
+  if (loadImportedMesh(corruptObj.string(), badMesh, badErr, 2.0f) || badErr.empty()) {
+    std::fprintf(stderr, "MESH_IMPORT_FAIL corrupt/empty file check failed\n");
+    cleanup();
+    return 1;
+  }
+
+  // 4) .blendray save -> load -> save round-trip preserves importedMeshes TRS, vis, referenceTint
+  if (!glfwInit()) { cleanup(); return 1; }
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 6);
+  glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+  glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+  GLFWwindow* win = glfwCreateWindow(64, 64, "BlendRay Mesh Test", nullptr, nullptr);
+  if (!win) { glfwTerminate(); cleanup(); return 1; }
+  glfwMakeContextCurrent(win);
+  if (!loadGL46()) { glfwDestroyWindow(win); glfwTerminate(); cleanup(); return 1; }
+
+  SceneState st0;
+  st0.loadPresetCube();
+  objMesh.id = st0.allocId();
+  objMesh.pos = {1.25f, -0.5f, 0.75f};
+  objMesh.rot = {15.0f, -45.0f, 30.0f};
+  objMesh.scale = {1.5f, 0.75f, 2.0f};
+  objMesh.vis = false;
+  objMesh.referenceTint = true;
+  st0.importedMeshes.push_back(objMesh);
+
+  TextureBank tb;
+  tb.init();
+  auto cleanupAll = [&]() {
+    tb.shutdown();
+    glfwDestroyWindow(win);
+    glfwTerminate();
+    cleanup();
+  };
+  fs::path projA = tmpDir / "scene_a.blendray";
+  fs::path projB = tmpDir / "scene_b.blendray";
+  if (!saveProjectFile(projA.string(), st0, tb, err)) {
+    std::fprintf(stderr, "MESH_IMPORT_FAIL save projA failed: %s\n", err.c_str());
+    cleanupAll();
+    return 1;
+  }
+
+  SceneState st1;
+  err.clear();
+  if (!loadProjectFile(projA.string(), st1, tb, err) || !err.empty()) {
+    std::fprintf(stderr, "MESH_IMPORT_FAIL load projA failed/warned: %s\n", err.c_str());
+    cleanupAll();
+    return 1;
+  }
+  if (st1.importedMeshes.size() != 1) {
+    std::fprintf(stderr, "MESH_IMPORT_FAIL loaded mesh count mismatch\n");
+    cleanupAll();
+    return 1;
+  }
+  const ImportedMesh& lm = st1.importedMeshes[0];
+  if (lm.missingAsset ||
+      std::abs(lm.pos.x - 1.25f) > 1e-4f || std::abs(lm.pos.y + 0.5f) > 1e-4f || std::abs(lm.pos.z - 0.75f) > 1e-4f ||
+      std::abs(lm.rot.x - 15.0f) > 1e-4f || std::abs(lm.rot.y + 45.0f) > 1e-4f || std::abs(lm.rot.z - 30.0f) > 1e-4f ||
+      std::abs(lm.scale.x - 1.5f) > 1e-4f || std::abs(lm.scale.y - 0.75f) > 1e-4f || std::abs(lm.scale.z - 2.0f) > 1e-4f ||
+      lm.vis != false || lm.referenceTint != true) {
+    std::fprintf(stderr, "MESH_IMPORT_FAIL TRS/flags round-trip mismatch\n");
+    cleanupAll();
+    return 1;
+  }
+  if (!saveProjectFile(projB.string(), st1, tb, err)) {
+    std::fprintf(stderr, "MESH_IMPORT_FAIL save projB failed: %s\n", err.c_str());
+    cleanupAll();
+    return 1;
+  }
+  {
+    std::ifstream fa(projA, std::ios::binary), fb(projB, std::ios::binary);
+    std::string ba((std::istreambuf_iterator<char>(fa)), {}), bb((std::istreambuf_iterator<char>(fb)), {});
+    if (ba != bb) {
+      std::fprintf(stderr, "MESH_IMPORT_FAIL projA vs projB bytes differ\n");
+      cleanupAll();
+      return 1;
+    }
+  }
+
+  // 5) Delete the .obj and verify loadProjectFile succeeds cleanly with missingAsset == true & warning
+  fs::remove(objPath, ec);
+  SceneState stMissing;
+  err.clear();
+  if (!loadProjectFile(projA.string(), stMissing, tb, err)) {
+    std::fprintf(stderr, "MESH_IMPORT_FAIL project load should succeed when mesh missing\n");
+    cleanupAll();
+    return 1;
+  }
+  if (stMissing.importedMeshes.size() != 1 || !stMissing.importedMeshes[0].missingAsset ||
+      stMissing.statusMsg.empty() || err.empty()) {
+    std::fprintf(stderr, "MESH_IMPORT_FAIL missingAsset/warning check failed (err='%s', msg='%s')\n",
+                 err.c_str(), stMissing.statusMsg.c_str());
+    cleanupAll();
+    return 1;
+  }
+
+  cleanupAll();
+  std::printf("MESH_IMPORT_PASS obj_verts=%d glb_verts=%d\n", (int)(objMesh.positions.size() / 3), (int)(glbMesh.positions.size() / 3));
+  return 0;
 }

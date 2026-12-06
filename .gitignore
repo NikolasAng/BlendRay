@@ -18,3 +18,10 @@ bench/output/
 autosave_recovery.blendray
 recent_files.txt
 *.blendray.tmp
+imgui.ini
+
+# Optional local AI worker runtime artifacts
+plugins/ai_worker/.venv/
+plugins/ai_worker/__pycache__/
+ai_drafts/
+*.pyc

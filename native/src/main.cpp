@@ -46,6 +46,9 @@ int main(int argc, char** argv) {
     if (std::strcmp(argv[i], "--test-group-gizmo") == 0) {
       return runGroupGizmoTestCli();
     }
+    if (std::strcmp(argv[i], "--test-mesh-import") == 0) {
+      return runMeshImportTestCli(getExeDir());
+    }
   }
 
   if (!glfwInit()) {
@@ -140,8 +143,10 @@ int main(int argc, char** argv) {
     ui.gizmoW  *= pScale;
     ui.matterW *= pScale;
   }
-  ui.recentCfgPath = getExeDir() + "/recent_files.txt";
-  ui.autosavePath = getExeDir() + "/autosave_recovery.blendray";
+  ui.exeDir = getExeDir();
+  ui.aiWorker.detectEnvironment(ui.exeDir);
+  ui.recentCfgPath = ui.exeDir + "/recent_files.txt";
+  ui.autosavePath = ui.exeDir + "/autosave_recovery.blendray";
   ui.recentFiles = loadRecentFiles(ui.recentCfgPath);
   if (std::filesystem::exists(ui.autosavePath)) {
     ui.showRecoveryPrompt = true;
@@ -327,6 +332,8 @@ int main(int argc, char** argv) {
   }
 
   // Clean exit removes crash-recovery file
+  ui.aiWorker.shutdown();
+  for (auto& m : state.importedMeshes) renderer.releaseMeshGpu(m);
   DeleteFileA(ui.autosavePath.c_str());
   texBank.shutdown();
   renderer.shutdown();

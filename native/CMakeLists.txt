@@ -58,6 +58,8 @@ add_executable(BlendRay
   src/renderer.cpp
   src/textures.cpp
   src/exporter.cpp
+  src/mesh_asset.cpp
+  src/ai_worker_runner.cpp
   src/schematics.cpp
   src/project.cpp
   src/bench.cpp

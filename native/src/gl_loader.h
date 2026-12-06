@@ -35,6 +35,9 @@
 #define GL_RED                            0x1903
 #define GL_CLAMP_TO_EDGE                  0x812F
 #define GL_SHADER_STORAGE_BUFFER          0x90D2
+#define GL_ARRAY_BUFFER                   0x8892
+#define GL_ELEMENT_ARRAY_BUFFER           0x8893
+#define GL_STATIC_DRAW                    0x88E4
 #define GL_DYNAMIC_DRAW                   0x88E8
 #define GL_READ_WRITE                     0x88BA
 #define GL_WRITE_ONLY                     0x88B9
@@ -80,10 +83,15 @@ typedef void   (APIENTRY *PFN_glUniform1i)(GLint, GLint);
 typedef void   (APIENTRY *PFN_glUniform1f)(GLint, GLfloat);
 typedef void   (APIENTRY *PFN_glUniform2f)(GLint, GLfloat, GLfloat);
 typedef void   (APIENTRY *PFN_glUniform3f)(GLint, GLfloat, GLfloat, GLfloat);
+typedef void   (APIENTRY *PFN_glUniform4f)(GLint, GLfloat, GLfloat, GLfloat, GLfloat);
+typedef void   (APIENTRY *PFN_glUniformMatrix3fv)(GLint, GLsizei, GLboolean, const GLfloat*);
+typedef void   (APIENTRY *PFN_glUniformMatrix4fv)(GLint, GLsizei, GLboolean, const GLfloat*);
 typedef void   (APIENTRY *PFN_glActiveTexture)(GLenum);
 typedef void   (APIENTRY *PFN_glGenVertexArrays)(GLsizei, GLuint*);
 typedef void   (APIENTRY *PFN_glBindVertexArray)(GLuint);
 typedef void   (APIENTRY *PFN_glDeleteVertexArrays)(GLsizei, const GLuint*);
+typedef void   (APIENTRY *PFN_glEnableVertexAttribArray)(GLuint);
+typedef void   (APIENTRY *PFN_glVertexAttribPointer)(GLuint, GLint, GLenum, GLboolean, GLsizei, const void*);
 typedef void   (APIENTRY *PFN_glGenBuffers)(GLsizei, GLuint*);
 typedef void   (APIENTRY *PFN_glBindBuffer)(GLenum, GLuint);
 typedef void   (APIENTRY *PFN_glBufferData)(GLenum, GLsizeiptr, const void*, GLenum);
@@ -127,10 +135,15 @@ struct GLFuncs {
   PFN_glUniform1f          Uniform1f = nullptr;
   PFN_glUniform2f          Uniform2f = nullptr;
   PFN_glUniform3f          Uniform3f = nullptr;
+  PFN_glUniform4f          Uniform4f = nullptr;
+  PFN_glUniformMatrix3fv   UniformMatrix3fv = nullptr;
+  PFN_glUniformMatrix4fv   UniformMatrix4fv = nullptr;
   PFN_glActiveTexture      ActiveTexture = nullptr;
   PFN_glGenVertexArrays    GenVertexArrays = nullptr;
   PFN_glBindVertexArray    BindVertexArray = nullptr;
   PFN_glDeleteVertexArrays DeleteVertexArrays = nullptr;
+  PFN_glEnableVertexAttribArray EnableVertexAttribArray = nullptr;
+  PFN_glVertexAttribPointer VertexAttribPointer = nullptr;
   PFN_glGenBuffers         GenBuffers = nullptr;
   PFN_glBindBuffer         BindBuffer = nullptr;
   PFN_glBufferData         BufferData = nullptr;
@@ -179,10 +192,15 @@ inline bool loadGL46() {
   LOAD_GL(Uniform1f);
   LOAD_GL(Uniform2f);
   LOAD_GL(Uniform3f);
+  LOAD_GL(Uniform4f);
+  LOAD_GL(UniformMatrix3fv);
+  LOAD_GL(UniformMatrix4fv);
   LOAD_GL(ActiveTexture);
   LOAD_GL(GenVertexArrays);
   LOAD_GL(BindVertexArray);
   LOAD_GL(DeleteVertexArrays);
+  LOAD_GL(EnableVertexAttribArray);
+  LOAD_GL(VertexAttribPointer);
   LOAD_GL(GenBuffers);
   LOAD_GL(BindBuffer);
   LOAD_GL(BufferData);
