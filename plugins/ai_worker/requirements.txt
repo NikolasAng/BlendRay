@@ -1,6 +1,7 @@
 # BlendRay Local TripoSR Worker Dependencies
-# Install PyTorch first for your GPU/CPU setup (see README.md), then:
+# Install PyTorch first for your GPU/CPU setup (or run .\setup_venv.ps1):
 #   pip install -r requirements.txt
+# TripoSR (`tsr`) has no setup.py and is cloned into plugins/ai_worker/TripoSR (auto-added to sys.path by worker.py).
 
 numpy>=1.24.0,<2.0.0
 Pillow>=10.0.0
@@ -12,6 +13,4 @@ transformers>=4.36.0
 trimesh>=4.0.0
 rembg>=2.0.50
 onnxruntime>=1.16.0
-torchmcubes>=0.1.0
-# TripoSR package (tsr):
-git+https://github.com/VAST-AI-Research/TripoSR.git
+PyMCubes>=0.1.4

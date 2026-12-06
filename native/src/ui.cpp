@@ -1655,25 +1655,30 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
     ImGui::Separator();
     if (ImGui::CollapsingHeader("AI Image-to-3D (Beta)")) {
       const AiWorkerEnv& env = ui.aiWorker.env();
-      bool pyReady = env.workerFound && !env.pythonExePath.empty();
+      bool workerReady = env.workerFound && !env.pythonExePath.empty() && env.depsReady;
       if (ImGui::SmallButton("Refresh##ai_ref")) {
         ui.aiWorker.detectEnvironment(ui.exeDir);
+        ui.aiDeviceIdx = ui.aiWorker.env().cudaAvailable ? 0 : 1;
       }
-      ImGui::SameLine();
-      if (pyReady) {
-        ImGui::TextColored(ImVec4(0.40f, 0.85f, 0.45f, 1.0f), "%s",
-          env.venvPythonFound ? "Worker Ready (.venv)" : "Worker Ready (System Python)");
+      if (workerReady) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.40f, 0.85f, 0.45f, 1.0f));
+        ImGui::TextWrapped("Ready (%s, %s)",
+          env.venvPythonFound ? ".venv" : "System Python",
+          env.cudaAvailable ? "CUDA" : "CPU");
+        ImGui::PopStyleColor();
       } else {
-        ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.30f, 1.0f), "Setup Required");
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.65f, 0.30f, 1.0f));
+        ImGui::TextWrapped("Setup Required");
+        ImGui::PopStyleColor();
+        if (!env.missingDepsNote.empty()) {
+          ImGui::TextWrapped("%s", env.missingDepsNote.c_str());
+        }
+        ImGui::TextWrapped("Run inside plugins\\ai_worker:\n"
+                           "CUDA (~6 GB VRAM): .\\setup_venv.ps1\n"
+                           "CPU / AMD GPU: .\\setup_venv.ps1 -CpuOnly");
       }
       if (!env.weightsNote.empty()) {
         ImGui::TextWrapped("%s", env.weightsNote.c_str());
-      }
-      if (!pyReady) {
-        ImGui::TextWrapped("Setup local TripoSR (~6 GB GPU VRAM recommended):\n"
-                           "1. python -m venv plugins/ai_worker/.venv\n"
-                           "2. plugins\\ai_worker\\.venv\\Scripts\\activate\n"
-                           "3. pip install torch (CUDA) + pip install -r plugins/ai_worker/requirements.txt");
       }
 
       if (ImGui::Button("Choose Image...##ai_pick", ImVec2(-1, 0))) {
@@ -1687,7 +1692,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
         ImGui::TextDisabled("No image selected.");
       }
 
-      const char* devItems[] = { "CUDA (~6GB VRAM)", "CPU (Slow)" };
+      const char* devItems[] = { "CUDA (~6GB VRAM)", "CPU (Fallback)" };
       ImGui::Combo("Device##ai_dev", &ui.aiDeviceIdx, devItems, 2);
       ImGui::Checkbox("Remove Background##ai_rembg", &ui.aiRemoveBg);
 
@@ -1698,7 +1703,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
           ui.aiWorker.cancel();
         }
       } else {
-        bool canRun = pyReady && ui.aiImgPath[0] != '\0';
+        bool canRun = workerReady && ui.aiImgPath[0] != '\0';
         if (!canRun) ImGui::BeginDisabled();
         if (ImGui::Button("Generate 3D Draft##ai_run", ImVec2(-1, 0))) {
           std::error_code ec;

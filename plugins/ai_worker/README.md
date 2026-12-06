@@ -8,6 +8,20 @@ BlendRay keeps its C++ engine lightweight and isolated from Python/ML runtimes. 
 
 ## Step-by-Step Windows Setup
 
+### Option A: Automated PowerShell Setup (Recommended)
+
+Open PowerShell inside `G:\RayField\plugins\ai_worker\`:
+
+```powershell
+# NVIDIA CUDA (~6 GB+ VRAM):
+.\setup_venv.ps1
+
+# AMD / Intel / CPU-only systems:
+.\setup_venv.ps1 -CpuOnly
+```
+
+### Option B: Manual Setup
+
 Open PowerShell inside `G:\RayField\plugins\ai_worker\`:
 
 ```powershell
@@ -20,8 +34,14 @@ python -m venv .venv
 # 3. Install PyTorch (CUDA 12.1 example — or omit --index-url for CPU-only)
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
 
-# 4. Install TripoSR + mesh/image dependencies
+# 4. Install dependencies (uses PyMCubes prebuilt wheel — no MSVC CUDA compiler needed)
 pip install -r requirements.txt
+
+# 5. Clone TripoSR into plugins/ai_worker/TripoSR (worker.py prepends it to sys.path)
+git clone --depth 1 https://github.com/VAST-AI-Research/TripoSR.git TripoSR
+
+# 6. Verify readiness
+.\.venv\Scripts\python.exe worker.py --check
 ```
 
 ## Pre-Caching / Verifying Weights

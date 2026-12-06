@@ -8,10 +8,13 @@ struct AiWorkerEnv {
   bool workerFound = false;
   bool venvPythonFound = false;
   bool systemPythonFallback = false;
+  bool depsReady = false;
+  bool cudaAvailable = false;
   bool weightsFound = false;
   std::string workerDir;
   std::string workerPyPath;
   std::string pythonExePath;
+  std::string missingDepsNote;
   std::string weightsNote;
 };
 

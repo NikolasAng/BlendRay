@@ -2,9 +2,17 @@
 """Isolated local TripoSR Image-to-3D worker CLI for BlendRay."""
 
 import argparse
+import importlib.util
 import os
 import sys
 import traceback
+import types
+
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+_TRIPOSR_DIR = os.path.join(_SCRIPT_DIR, "TripoSR")
+for _p in (_TRIPOSR_DIR, _SCRIPT_DIR):
+    if os.path.isdir(_p) and _p not in sys.path:
+        sys.path.insert(0, _p)
 
 
 def fail(code: int, msg: str) -> None:
@@ -14,14 +22,93 @@ def fail(code: int, msg: str) -> None:
     sys.exit(code)
 
 
+def _has_spec(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except Exception:
+        return False
+
+
+def _ensure_torchmcubes() -> None:
+    if _has_spec("torchmcubes"):
+        return
+    shim = types.ModuleType("torchmcubes")
+    if _has_spec("mcubes"):
+        import mcubes
+        import torch
+
+        def marching_cubes(density, threshold: float):
+            arr = density.detach().cpu().numpy() if hasattr(density, "detach") else density
+            verts, faces = mcubes.marching_cubes(arr, threshold)
+            return (
+                torch.from_numpy(verts.copy()).float(),
+                torch.from_numpy(faces.copy()).long(),
+            )
+
+        shim.marching_cubes = marching_cubes
+        sys.modules["torchmcubes"] = shim
+    elif _has_spec("skimage"):
+        from skimage.measure import marching_cubes as _sk_mc
+        import torch
+
+        def marching_cubes(density, threshold: float):
+            arr = density.detach().cpu().numpy() if hasattr(density, "detach") else density
+            verts, faces, _, _ = _sk_mc(arr, level=threshold)
+            return (
+                torch.from_numpy(verts.copy()).float(),
+                torch.from_numpy(faces.copy()).long(),
+            )
+
+        shim.marching_cubes = marching_cubes
+        sys.modules["torchmcubes"] = shim
+
+
+def run_check() -> int:
+    required = [
+        "numpy",
+        "PIL",
+        "torch",
+        "trimesh",
+        "einops",
+        "omegaconf",
+        "huggingface_hub",
+        "transformers",
+        "tsr",
+    ]
+    missing = [m for m in required if not _has_spec(m)]
+    has_mc = _has_spec("torchmcubes") or _has_spec("mcubes") or _has_spec("skimage")
+    if not has_mc:
+        missing.append("PyMCubes")
+    if missing:
+        sys.stdout.write("CHECK:MISSING:" + ",".join(missing) + "\n")
+        sys.stdout.flush()
+        return 3
+    cuda_ok = False
+    try:
+        import torch
+        cuda_ok = bool(torch.cuda.is_available())
+    except Exception:
+        cuda_ok = False
+    sys.stdout.write(f"CHECK:OK:cuda={1 if cuda_ok else 0}\n")
+    sys.stdout.flush()
+    return 0
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="BlendRay local TripoSR Image-to-3D worker")
-    parser.add_argument("--image", required=True, help="Path to input 2D image (.png/.jpg)")
-    parser.add_argument("--out", required=True, help="Output .glb mesh path")
+    parser.add_argument("--check", action="store_true", help="Probe installed dependencies & CUDA availability and exit")
+    parser.add_argument("--image", required=False, help="Path to input 2D image (.png/.jpg)")
+    parser.add_argument("--out", required=False, help="Output .glb mesh path")
     parser.add_argument("--device", default="cuda", choices=["cuda", "cpu"], help="Execution device")
     parser.add_argument("--no-remove-bg", action="store_true", help="Skip rembg foreground extraction")
     parser.add_argument("--mc-resolution", type=int, default=256, help="Marching cubes resolution (default: 256)")
     args = parser.parse_args()
+
+    if args.check:
+        sys.exit(run_check())
+
+    if not args.image or not args.out:
+        fail(2, "--image and --out are required unless --check is specified.")
 
     if not os.path.isfile(args.image):
         fail(2, f"Input image not found: {args.image}")
@@ -35,13 +122,15 @@ def main() -> None:
         from PIL import Image
         import torch
     except ImportError as exc:
-        fail(3, f"Missing core Python dependency ({exc}). Activate plugins/ai_worker/.venv and install requirements.txt.")
+        fail(3, f"Missing core Python dependency ({exc}). Run setup_venv.ps1 inside plugins/ai_worker.")
+
+    _ensure_torchmcubes()
 
     try:
         from tsr.system import TSR
         from tsr.utils import remove_background, resize_foreground
     except ImportError as exc:
-        fail(3, f"TripoSR package ('tsr') not installed in this Python environment ({exc}). See plugins/ai_worker/README.md.")
+        fail(3, f"TripoSR package ('tsr') not installed in this Python environment ({exc}). Run plugins/ai_worker/setup_venv.ps1 or see plugins/ai_worker/README.md.")
 
     device = args.device
     if device == "cuda" and not torch.cuda.is_available():

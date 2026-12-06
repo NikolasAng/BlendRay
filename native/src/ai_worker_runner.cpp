@@ -51,6 +51,75 @@ bool hasCachedTripoSrWeights(const std::string& workerDir, std::string& noteOut)
   return false;
 }
 
+bool runWorkerCheckProbe(const std::string& pythonExe,
+                         const std::string& workerPy,
+                         const std::string& workDir,
+                         std::string& stdoutOut) {
+  SECURITY_ATTRIBUTES sa{};
+  sa.nLength = sizeof(sa);
+  sa.bInheritHandle = TRUE;
+
+  HANDLE outRead = nullptr, outWrite = nullptr;
+  if (!CreatePipe(&outRead, &outWrite, &sa, 0)) return false;
+  SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
+
+  STARTUPINFOA si{};
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+  si.wShowWindow = SW_HIDE;
+  si.hStdOutput = outWrite;
+  si.hStdError = outWrite;
+  si.hStdInput = nullptr;
+
+  PROCESS_INFORMATION pi{};
+  std::string cmd = quoteArg(pythonExe) + " " + quoteArg(workerPy) + " --check";
+  BOOL ok = CreateProcessA(
+    nullptr, cmd.data(), nullptr, nullptr, TRUE,
+    CREATE_NO_WINDOW, nullptr, workDir.c_str(), &si, &pi
+  );
+  CloseHandle(outWrite);
+  if (!ok) {
+    CloseHandle(outRead);
+    return false;
+  }
+
+  stdoutOut.clear();
+  long long deadline = steadyNowMs() + 5000;
+  bool exited = false;
+  while (true) {
+    DWORD avail = 0;
+    while (PeekNamedPipe(outRead, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+      char buf[512];
+      DWORD got = 0;
+      if (ReadFile(outRead, buf, std::min<DWORD>(avail, sizeof(buf) - 1), &got, nullptr) && got > 0) {
+        stdoutOut.append(buf, buf + got);
+      } else {
+        break;
+      }
+    }
+    DWORD w = WaitForSingleObject(pi.hProcess, 25);
+    if (w == WAIT_OBJECT_0) { exited = true; break; }
+    if (steadyNowMs() >= deadline) {
+      TerminateProcess(pi.hProcess, 1);
+      break;
+    }
+  }
+  DWORD avail = 0;
+  while (PeekNamedPipe(outRead, nullptr, 0, nullptr, &avail, nullptr) && avail > 0) {
+    char buf[512];
+    DWORD got = 0;
+    if (ReadFile(outRead, buf, std::min<DWORD>(avail, sizeof(buf) - 1), &got, nullptr) && got > 0) {
+      stdoutOut.append(buf, buf + got);
+    } else {
+      break;
+    }
+  }
+  CloseHandle(outRead);
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  return exited;
+}
+
 } // namespace
 
 void AiWorkerRunner::detectEnvironment(const std::string& exeDir) {
@@ -88,7 +157,37 @@ void AiWorkerRunner::detectEnvironment(const std::string& exeDir) {
         e.pythonExePath = buf;
       }
     }
+
+    if (!e.pythonExePath.empty()) {
+      std::string probeOut;
+      if (runWorkerCheckProbe(e.pythonExePath, e.workerPyPath, e.workerDir, probeOut)) {
+        if (probeOut.find("CHECK:OK:cuda=1") != std::string::npos) {
+          e.depsReady = true;
+          e.cudaAvailable = true;
+        } else if (probeOut.find("CHECK:OK:cuda=0") != std::string::npos) {
+          e.depsReady = true;
+          e.cudaAvailable = false;
+        } else if (size_t pos = probeOut.find("CHECK:MISSING:"); pos != std::string::npos) {
+          size_t start = pos + 14;
+          size_t eol = probeOut.find_first_of("\r\n", start);
+          std::string miss = probeOut.substr(start, eol == std::string::npos ? std::string::npos : eol - start);
+          e.depsReady = false;
+          e.missingDepsNote = "Missing packages: " + miss;
+        } else {
+          e.depsReady = false;
+          e.missingDepsNote = "Worker dependency check failed.";
+        }
+      } else {
+        e.depsReady = false;
+        e.missingDepsNote = "Worker dependency check timed out or failed.";
+      }
+    } else {
+      e.missingDepsNote = "Python interpreter not found.";
+    }
+
     e.weightsFound = hasCachedTripoSrWeights(e.workerDir, e.weightsNote);
+  } else {
+    e.missingDepsNote = "plugins/ai_worker/worker.py not found.";
   }
   m_env = std::move(e);
 }
@@ -114,9 +213,11 @@ bool AiWorkerRunner::startGeneration(const std::string& imagePath,
                                      bool removeBg,
                                      int mcResolution) {
   if (m_running.load()) return false;
-  if (!m_env.workerFound || m_env.pythonExePath.empty()) {
+  if (!m_env.workerFound || m_env.pythonExePath.empty() || !m_env.depsReady) {
     std::lock_guard<std::mutex> lk(m_mtx);
-    m_lastError = "TripoSR worker or Python interpreter not found. See plugins/ai_worker/README.md.";
+    m_lastError = "TripoSR environment incomplete (" +
+                  (m_env.missingDepsNote.empty() ? "run plugins/ai_worker/setup_venv.ps1" : m_env.missingDepsNote) +
+                  "). See plugins/ai_worker/README.md.";
     return false;
   }
   if (m_thread.joinable()) m_thread.join();

@@ -145,6 +145,7 @@ int main(int argc, char** argv) {
   }
   ui.exeDir = getExeDir();
   ui.aiWorker.detectEnvironment(ui.exeDir);
+  ui.aiDeviceIdx = ui.aiWorker.env().cudaAvailable ? 0 : 1;
   ui.recentCfgPath = ui.exeDir + "/recent_files.txt";
   ui.autosavePath = ui.exeDir + "/autosave_recovery.blendray";
   ui.recentFiles = loadRecentFiles(ui.recentCfgPath);
