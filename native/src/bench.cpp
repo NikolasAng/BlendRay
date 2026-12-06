@@ -680,3 +680,80 @@ int runUiDpiTestCli() {
   glfwTerminate();
   return allOk ? 0 : 1;
 }
+
+int runGroupGizmoTestCli() {
+  SceneState state;
+  state.ops.clear();
+
+  auto mkGroup = [&](int id, int parentId, const char* name, Vec3 pos, Vec3 rot) {
+    Shape g = state.mk(name, SHAPE_GROUP);
+    g.id = id;
+    g.parentId = parentId;
+    g.pos = pos;
+    g.rot = rot;
+    state.ops.push_back(g);
+  };
+  mkGroup(1, -1, "G0", {1.2f, -0.4f, 0.8f}, {18.0f, -35.0f, 27.0f});
+  mkGroup(2,  1, "G1", {-0.6f, 0.9f, 0.5f}, {-22.0f, 40.0f, 12.0f});
+  mkGroup(3,  2, "G2", {0.4f, -0.3f, 1.1f}, {15.0f, 28.0f, -50.0f});
+
+  Shape leaf = state.mk("Leaf", SHAPE_BOX);
+  leaf.id = 4;
+  leaf.parentId = 3;
+  leaf.pos = {0.5f, 0.7f, -0.4f};
+  leaf.rot = {33.0f, -17.0f, 64.0f};
+  state.ops.push_back(leaf);
+
+  auto findFlatLeaf = [&](const std::vector<FlatEntry>& flat, FlatEntry& out) -> bool {
+    for (const auto& e : flat) {
+      if (e.kind == 0 && e.shape.id == 4) { out = e; return true; }
+    }
+    return false;
+  };
+  auto vecErr = [](Vec3 a, Vec3 b) {
+    return std::max({std::abs(a.x - b.x), std::abs(a.y - b.y), std::abs(a.z - b.z)});
+  };
+  auto matErr = [](const Mat3& a, const Mat3& b) {
+    float e = 0.0f;
+    for (int i = 0; i < 9; i++) e = std::max(e, std::abs(a.m[i] - b.m[i]));
+    return e;
+  };
+
+  FlatEntry f0;
+  auto flat0 = flattenScene(state.ops);
+  if (!findFlatLeaf(flat0, f0)) {
+    std::fprintf(stderr, "GROUP_GIZMO_FAIL leaf missing from flattenScene\n");
+    return 1;
+  }
+
+  Vec3 wp0;
+  Mat3 w2l0;
+  computeShapeWorldTransform(state.ops, state.ops[3], wp0, w2l0);
+  float posErr0 = vecErr(wp0, f0.worldPos);
+  float rotErr0 = matErr(w2l0, f0.R);
+
+  // Round-trip a world-space translation delta + rotation delta through parent inverse
+  Vec3 pPos;
+  Mat3 pRot;
+  computeParentWorldTransform(state.ops, state.ops[3], pPos, pRot);
+  Vec3 worldDelta = {0.75f, -0.30f, 0.45f};
+  Vec3 targetWp = wp0 + worldDelta;
+  Mat3 targetW2L = m3Mul(axRot(1, 0.42f), w2l0);
+
+  state.ops[3].pos = worldPosToLocal(targetWp, pPos, pRot);
+  state.ops[3].rot = worldW2LToLocalEuler(targetW2L, pRot);
+
+  FlatEntry f1;
+  auto flat1 = flattenScene(state.ops);
+  if (!findFlatLeaf(flat1, f1)) {
+    std::fprintf(stderr, "GROUP_GIZMO_FAIL leaf missing after mutation\n");
+    return 1;
+  }
+
+  float posErr1 = vecErr(targetWp, f1.worldPos);
+  float rotErr1 = matErr(targetW2L, f1.R);
+  bool ok = (posErr0 < 1e-4f && rotErr0 < 1e-4f && posErr1 < 1e-4f && rotErr1 < 1e-4f);
+  std::printf("GROUP_GIZMO_%s posErr=%.6f rotErr=%.6f roundTripPosErr=%.6f roundTripRotErr=%.6f\n",
+              ok ? "PASS" : "FAIL", posErr0, rotErr0, posErr1, rotErr1);
+  return ok ? 0 : 1;
+}

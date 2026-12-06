@@ -43,6 +43,9 @@ int main(int argc, char** argv) {
     if (std::strcmp(argv[i], "--test-ui-dpi") == 0) {
       return runUiDpiTestCli();
     }
+    if (std::strcmp(argv[i], "--test-group-gizmo") == 0) {
+      return runGroupGizmoTestCli();
+    }
   }
 
   if (!glfwInit()) {

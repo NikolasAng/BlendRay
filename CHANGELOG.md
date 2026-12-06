@@ -7,6 +7,7 @@ All notable changes to BlendRay are documented in this file.
 - Cached all compute and display shader `glGetUniformLocation` handles once at `ComputeRenderer::init()` instead of querying every dispatch (`renderer.h`, `renderer.cpp`).
 
 ### Fixed
+- Fixed gizmo transforms on shapes inside nested and rotated `SHAPE_GROUP` hierarchies by composing full parent world transform chains (`computeParentWorldTransform`, `computeShapeWorldTransform`, `worldPosToLocal`, `worldW2LToLocalEuler` in `scene.h`, `ui.cpp`), matching `flattenScene()`; added `--test-group-gizmo` verification (`bench.h`, `bench.cpp`, `main.cpp`).
 - Fixed top-bar `Export` button clipping and applied HiDPI UI/font/panel scaling via `glfwGetWindowContentScale` and `CalcTextSize` layout sizing (`main.cpp`, `ui.h`, `ui.cpp`); added `--test-ui-dpi` verification across `1080p`/`1440p` and `100%–200%` DPI (`bench.h`, `bench.cpp`).
 - Eliminated Model-mode horizontal black stripes by keeping interactive Model mode un-tiled (`uTileGrid = 1`) with automatic resolution-scale fallback (`100% -> 50% -> 25%`) when slow, and presenting only completed full-frame renders (`m_presentTex`) across Model and Render sample 0 (`renderer.h`, `renderer.cpp`); added `--max-model-ms` and `--scale` flags to `--bench` (`bench.cpp`).
 - Wired `Ctrl+D` keyboard shortcut in `main.cpp` to duplicate the selected stroke.

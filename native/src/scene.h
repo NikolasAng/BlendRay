@@ -384,6 +384,46 @@ inline float estimateBoundR(const Shape& o) {
   return r + o.shell + o.rnd + 0.12f;
 }
 
+inline void computeParentWorldTransform(const std::vector<Shape>& ops, const Shape& node, Vec3& outPPos, Mat3& outPRot) {
+  outPPos = {0.0f, 0.0f, 0.0f};
+  outPRot = Mat3{};
+  std::vector<const Shape*> chain;
+  int pid = node.parentId;
+  for (int depth = 0; pid >= 0 && depth < 16; depth++) {
+    const Shape* par = nullptr;
+    for (const auto& s : ops) {
+      if (s.id == pid) { par = &s; break; }
+    }
+    if (!par || par->type != SHAPE_GROUP) break;
+    bool cycle = (par->id == node.id);
+    for (const Shape* c : chain) if (c->id == par->id) { cycle = true; break; }
+    if (cycle) break;
+    chain.push_back(par);
+    pid = par->parentId;
+  }
+  for (int i = (int)chain.size() - 1; i >= 0; i--) {
+    const Shape* par = chain[i];
+    outPPos = outPPos + m3MulVec(m3Transpose(outPRot), par->pos);
+    outPRot = m3Mul(rotM(par->rot), outPRot);
+  }
+}
+
+inline void computeShapeWorldTransform(const std::vector<Shape>& ops, const Shape& node, Vec3& outWPos, Mat3& outW2L) {
+  Vec3 pPos;
+  Mat3 pRot;
+  computeParentWorldTransform(ops, node, pPos, pRot);
+  outWPos = pPos + m3MulVec(m3Transpose(pRot), node.pos);
+  outW2L  = m3Mul(rotM(node.rot), pRot);
+}
+
+inline Vec3 worldPosToLocal(Vec3 worldPos, Vec3 pPos, const Mat3& pRot) {
+  return m3MulVec(pRot, worldPos - pPos);
+}
+
+inline Vec3 worldW2LToLocalEuler(const Mat3& worldW2L, const Mat3& pRot) {
+  return matToEuler(m3Mul(worldW2L, m3Transpose(pRot)));
+}
+
 inline std::vector<FlatEntry> flattenScene(const std::vector<Shape>& ops) {
   std::vector<FlatEntry> out;
   auto findById = [&](int id) -> const Shape* {

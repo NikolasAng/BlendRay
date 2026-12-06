@@ -20,3 +20,6 @@ int runProjectTestCli(const std::string& exeDir);
 
 // CLI test verifying top-bar layout & Export button bounds across resolutions and DPI scales.
 int runUiDpiTestCli();
+
+// CLI unit test verifying 3-level nested rotated group gizmo transforms match flattenScene().
+int runGroupGizmoTestCli();

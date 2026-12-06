@@ -675,10 +675,11 @@ static void drawGizmosAndViewCube(UiContext& ui, SceneState& state, int winW, in
   Shape* o = state.selected();
   if (!state.G.showGizmos || !o || !o->vis || o->locked) return;
 
-  Vec3 wp = o->pos;
-  if (o->parentId >= 0) {
-    for (auto& p : state.ops) if (p.id == o->parentId) { wp = p.pos + o->pos; break; }
-  }
+  Vec3 pPos{0.0f, 0.0f, 0.0f}, wp{0.0f, 0.0f, 0.0f};
+  Mat3 pRot, R;
+  computeParentWorldTransform(state.ops, *o, pPos, pRot);
+  wp = pPos + m3MulVec(m3Transpose(pRot), o->pos);
+  R = m3Mul(rotM(o->rot), pRot);
 
   float cx, cy;
   if (!projectPoint(wp, (float)winW, (float)winH, panelOffX, state.cam, state.G.fov, state.G.ortho, cx, cy)) return;
@@ -686,7 +687,6 @@ static void drawGizmosAndViewCube(UiContext& ui, SceneState& state, int winW, in
   static const ImU32 AX_COL[3] = {IM_COL32(255,95,95,255), IM_COL32(79,209,117,255), IM_COL32(90,148,255,255)};
   static const Vec3 W3[3] = {{1,0,0}, {0,1,0}, {0,0,1}};
   float L = state.cam.dist * 0.16f;
-  Mat3 R = rotM(o->rot);
   Mat3 invR = m3Transpose(R);
 
   ImVec2 cpScr[8];
@@ -942,14 +942,16 @@ static void drawGizmosAndViewCube(UiContext& ui, SceneState& state, int winW, in
       if (ui.gizmoActiveKind == 1) {
         float t1;
         if (axisParam(ui.dragWorldP0, ui.dragAxisVec, ro, rd, t1)) {
-          Vec3 np = ui.dragStartPos + ui.dragAxisVec * (t1 - ui.dragT0);
+          Vec3 newWp = ui.dragWorldP0 + ui.dragAxisVec * (t1 - ui.dragT0);
+          Vec3 np = worldPosToLocal(newWp, pPos, pRot);
           o->pos = {snapV(np.x), snapV(np.y), snapV(np.z)};
           updateArrayDups(ui, state, o); state.sceneDirty = state.renderDirty = true;
         }
       } else if (ui.gizmoActiveKind == 2) {
         Vec3 h;
         if (rayPlaneHit(ro, rd, ui.dragWorldP0, C.fw, h)) {
-          Vec3 np = ui.dragStartPos + (h - ui.dragPlaneHit0);
+          Vec3 newWp = ui.dragWorldP0 + (h - ui.dragPlaneHit0);
+          Vec3 np = worldPosToLocal(newWp, pPos, pRot);
           o->pos = {snapV(np.x), snapV(np.y), snapV(np.z)};
           updateArrayDups(ui, state, o); state.sceneDirty = state.renderDirty = true;
         }
@@ -977,18 +979,20 @@ static void drawGizmosAndViewCube(UiContext& ui, SceneState& state, int winW, in
           float da = std::atan2(vDot(rel, vAx), vDot(rel, uAx)) - ui.dragAng0;
           da = std::atan2(std::sin(da), std::cos(da));
           if (snap) { float radS = state.G.snapAngle * 3.14159265f / 180.0f; da = std::round(da / radS) * radS; }
-          o->rot = matToEuler(m3Mul(axRot(ui.gizmoAxis, da), ui.dragR0));
+          Mat3 newW2L = m3Mul(axRot(ui.gizmoAxis, da), ui.dragR0);
+          o->rot = worldW2LToLocalEuler(newW2L, pRot);
           updateArrayDups(ui, state, o); state.sceneDirty = state.renderDirty = true;
         }
       } else if (ui.gizmoActiveKind == 6) {
         PickResult pk = pickRayCpu(state.ops, ro, rd, o->id, false);
-        if (pk.hit) { o->pos = pk.point; updateArrayDups(ui, state, o); state.sceneDirty = state.renderDirty = true; }
-        else { Vec3 fh; if (rayPlaneHit(ro, rd, {0, -1.0f, 0}, {0, 1, 0}, fh)) { o->pos = fh; updateArrayDups(ui, state, o); state.sceneDirty = state.renderDirty = true; } }
+        if (pk.hit) { o->pos = worldPosToLocal(pk.point, pPos, pRot); updateArrayDups(ui, state, o); state.sceneDirty = state.renderDirty = true; }
+        else { Vec3 fh; if (rayPlaneHit(ro, rd, {0, -1.0f, 0}, {0, 1, 0}, fh)) { o->pos = worldPosToLocal(fh, pPos, pRot); updateArrayDups(ui, state, o); state.sceneDirty = state.renderDirty = true; } }
         char hb[64]; std::snprintf(hb, sizeof(hb), "Surface: %.2f, %.2f, %.2f", o->pos.x, o->pos.y, o->pos.z); ui.gizmoHudText = hb;
       } else if (ui.gizmoActiveKind == 7) {
         Vec3 h;
         if (rayPlaneHit(ro, rd, ui.dragWorldP0, ui.dragPlaneNormal, h)) {
-          Vec3 np = ui.dragStartPos + (h - ui.dragPlaneHit0);
+          Vec3 newWp = ui.dragWorldP0 + (h - ui.dragPlaneHit0);
+          Vec3 np = worldPosToLocal(newWp, pPos, pRot);
           o->pos = {snapV(np.x), snapV(np.y), snapV(np.z)};
           updateArrayDups(ui, state, o); state.sceneDirty = state.renderDirty = true;
           static const char* PL_N[3] = {"YZ", "XZ", "XY"};
