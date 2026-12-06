@@ -1,0 +1,901 @@
+#version 460 core
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(rgba32f, binding = 0) uniform image2D uAccum;
+
+struct GpuShape {
+  vec4 posType;
+  vec4 sizeRnd;
+  vec4 albK;
+  vec4 opPad;
+  vec4 matA;
+  vec4 emiSss;
+  vec4 modA;
+  vec4 modB;
+  vec4 r0Coat;
+  vec4 r1Pad;
+  vec4 r2Pad;
+  vec4 cp0R;
+  vec4 cp1R;
+  vec4 cp2R;
+  vec4 decParams;
+  vec4 cp3R;
+  vec4 extraA;
+  vec4 cp4R;
+  vec4 cp5R;
+  vec4 cp6R;
+  vec4 cp7R;
+};
+
+layout(std430, binding = 1) readonly buffer ShapeBuffer {
+  GpuShape shapes[];
+};
+
+layout(binding = 2) uniform sampler2DArray uImg;
+layout(binding = 3) uniform sampler2DArray uCol;
+layout(binding = 4) uniform sampler2DArray uDec;
+
+#define PI 3.14159265359
+#define TAU 6.28318530718
+
+uniform int uN, uB, uGroundMode, uModelMode, uOrtho, uTileIdx;
+uniform vec2 uRes, uOff;
+uniform vec3 uCam, uTarget, uSun, uSunCol, uGroundCol, uBackdropCol;
+uniform float uF, uFocal, uOrthoScale, uSunI, uSky, uDofAper, uDofFocus;
+uniform int uPtOn;
+uniform vec3 uPtPos, uPtCol;
+uniform float uPtI;
+
+uint st;
+uint pcg() {
+  st = st * 747796405u + 2891336053u;
+  uint w = ((st >> ((st >> 28u) + 4u)) ^ st) * 277803737u;
+  return (w >> 22u) ^ w;
+}
+float rnd() { return float(pcg()) / 4294967295.0; }
+
+vec3 randSphere() {
+  float z = rnd() * 2.0 - 1.0;
+  float a = rnd() * TAU;
+  float r = sqrt(max(0.0, 1.0 - z * z));
+  return vec3(r * cos(a), r * sin(a), z);
+}
+
+vec2 randDisk() {
+  float r = sqrt(rnd());
+  float a = rnd() * TAU;
+  return vec2(cos(a), sin(a)) * r;
+}
+
+struct Hit {
+  float d;
+  vec3 alb;
+  float rough;
+  float metal;
+  vec3 emi;
+  float trans;
+  float ior;
+  float sss;
+  float coat;
+};
+
+Hit emptyHit() {
+  return Hit(1e5, vec3(0.8), 0.5, 0.0, vec3(0.0), 0.0, 1.5, 0.0, 0.0);
+}
+
+Hit mixHit(Hit a, Hit b, float d, float h) {
+  return Hit(
+    d,
+    mix(b.alb, a.alb, h),
+    mix(b.rough, a.rough, h),
+    mix(b.metal, a.metal, h),
+    mix(b.emi, a.emi, h),
+    mix(b.trans, a.trans, h),
+    mix(b.ior, a.ior, h),
+    mix(b.sss, a.sss, h),
+    mix(b.coat, a.coat, h)
+  );
+}
+
+float combDist(float a, float b, float k, float op, float chm) {
+  if (op > 2.5) return a;
+  if (op < 0.5) {
+    if (k <= 0.0) return min(a, b);
+    if (chm > 0.5) return min(min(a, b), (a - k + b) * 0.70710678);
+    float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+    return mix(b, a, h) - k * h * (1.0 - h);
+  }
+  if (op < 1.5) {
+    if (k <= 0.0) return max(a, -b);
+    if (chm > 0.5) return max(max(a, -b), (a + k - b) * 0.70710678);
+    float h = clamp(0.5 - 0.5 * (a + b) / k, 0.0, 1.0);
+    return mix(a, -b, h) + k * h * (1.0 - h);
+  }
+  if (k <= 0.0) return max(a, b);
+  if (chm > 0.5) return max(max(a, b), (a + k + b) * 0.70710678);
+  float h = clamp(0.5 - 0.5 * (b - a) / k, 0.0, 1.0);
+  return mix(b, a, h) + k * h * (1.0 - h);
+}
+
+Hit comb(Hit a, Hit b, float k, float op, float chm) {
+  if (op > 2.5) {
+    float kk = max(k, 0.005);
+    float h = clamp(1.0 - max(b.d, 0.0) / kk, 0.0, 1.0);
+    h = h * h * (3.0 - 2.0 * h);
+    return mixHit(b, a, a.d, h);
+  }
+  if (op < 0.5) {
+    if (k <= 0.0) return (a.d < b.d) ? a : b;
+    float h = clamp(0.5 + 0.5 * (b.d - a.d) / k, 0.0, 1.0);
+    float d = (chm > 0.5) ? min(min(a.d, b.d), (a.d - k + b.d) * 0.70710678) : (mix(b.d, a.d, h) - k * h * (1.0 - h));
+    return mixHit(a, b, d, h);
+  }
+  if (op < 1.5) {
+    if (k <= 0.0) {
+      if (-b.d > a.d) { b.d = -b.d; return b; }
+      return a;
+    }
+    float h = clamp(0.5 - 0.5 * (a.d + b.d) / k, 0.0, 1.0);
+    float d = (chm > 0.5) ? max(max(a.d, -b.d), (a.d + k - b.d) * 0.70710678) : (mix(a.d, -b.d, h) + k * h * (1.0 - h));
+    return mixHit(b, a, d, h);
+  }
+  if (k <= 0.0) return (a.d > b.d) ? a : b;
+  float h = clamp(0.5 - 0.5 * (b.d - a.d) / k, 0.0, 1.0);
+  float d = (chm > 0.5) ? max(max(a.d, b.d), (a.d + k + b.d) * 0.70710678) : (mix(b.d, a.d, h) + k * h * (1.0 - h));
+  return mixHit(a, b, d, h);
+}
+
+float sdCone(vec3 p, float r, float h) {
+  vec2 q = vec2(length(p.xz), p.y + h);
+  vec2 k1 = vec2(0.0, 2.0 * h);
+  vec2 k2 = vec2(-r, 2.0 * h);
+  vec2 ca = vec2(q.x - min(q.x, (q.y < h) ? r : 0.0), abs(q.y - h) - h);
+  vec2 cb = q - k1 + k2 * clamp(dot(k1 - q, k2) / max(dot(k2, k2), 1e-5), 0.0, 1.0);
+  float s = (cb.x < 0.0 && ca.y < 0.0) ? -1.0 : 1.0;
+  return s * sqrt(min(dot(ca, ca), dot(cb, cb)));
+}
+
+float sdEllipsoid(vec3 p, vec3 r) {
+  vec3 rr = max(r, vec3(0.005));
+  float k0 = length(p / rr);
+  if (k0 < 1e-5) return -min(rr.x, min(rr.y, rr.z));
+  float k1 = length(p / (rr * rr));
+  return k0 * (k0 - 1.0) / max(k1, 1e-5);
+}
+
+float sdHexPrism(vec3 p, vec2 h) {
+  const vec3 k = vec3(-0.8660254, 0.5, 0.57735);
+  p = abs(p);
+  p.xz -= 2.0 * min(dot(k.xy, p.xz), 0.0) * k.xy;
+  vec2 d = vec2(
+    length(p.xz - vec2(clamp(p.x, -k.z * h.x, k.z * h.x), h.x)) * sign(p.z - h.x),
+    p.y - h.y
+  );
+  return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
+}
+
+float sdPyramid(vec3 p, float b, float h) {
+  float sc = max(b, 0.01);
+  vec3 q = p / sc;
+  float hh = max(h / sc, 0.05);
+  q.y += hh * 0.5;
+  float m2 = hh * hh + 0.25;
+  q.xz = abs(q.xz);
+  q.xz = (q.z > q.x) ? q.zx : q.xz;
+  q.xz -= 0.5;
+  vec3 u = vec3(q.z, hh * q.y - 0.5 * q.x, hh * q.x + 0.5 * q.y);
+  float s = max(-u.x, 0.0);
+  float t = clamp((u.y - 0.5 * q.z) / (m2 + 0.25), 0.0, 1.0);
+  float a = m2 * (u.x + s) * (u.x + s) + u.y * u.y;
+  float b2 = m2 * (u.x + 0.5 * t) * (u.x + 0.5 * t) + (u.y - m2 * t) * (u.y - m2 * t);
+  float d2 = min(u.y, -u.x * m2 - u.y * 0.5) > 0.0 ? 0.0 : min(a, b2);
+  return sqrt((d2 + u.z * u.z) / m2) * sign(max(u.z, -q.y)) * sc;
+}
+
+float sdCurve(vec3 p, vec4 P0, vec4 P1, vec4 P2) {
+  vec3 A = P0.xyz, B = P1.xyz, C = P2.xyz;
+  vec3 a = B - A;
+  vec3 b = A - 2.0 * B + C;
+  vec3 c = a * 2.0;
+  vec3 d = A - p;
+
+  float bb = dot(b, b);
+  float tBest = 0.0;
+  if (bb < 1e-6) {
+    vec3 ca = C - A;
+    tBest = clamp(dot(p - A, ca) / max(dot(ca, ca), 1e-6), 0.0, 1.0);
+  } else {
+    float kk = 1.0 / bb;
+    float kx = kk * dot(a, b);
+    float ky = kk * (2.0 * dot(a, a) + dot(d, b)) / 3.0;
+    float kz = kk * dot(d, a);
+
+    float p1 = ky - kx * kx;
+    float p3 = p1 * p1 * p1;
+    float q1 = kx * (2.0 * kx * kx - 3.0 * ky) + kz;
+    float h = q1 * q1 + 4.0 * p3;
+
+    if (h >= 0.0) {
+      h = sqrt(h);
+      vec2 x = (vec2(h, -h) - q1) * 0.5;
+      vec2 uv = sign(x) * pow(abs(x), vec2(1.0 / 3.0));
+      tBest = clamp(uv.x + uv.y - kx, 0.0, 1.0);
+    } else {
+      float z = sqrt(-p1);
+      float v = acos(clamp(q1 / (p1 * z * 2.0), -1.0, 1.0)) / 3.0;
+      float m = cos(v);
+      float n = sin(v) * 1.732050808;
+      vec3 t3 = clamp(vec3(m + m, -n - m, n - m) * z - kx, 0.0, 1.0);
+      vec3 q0 = d + (c + b * t3.x) * t3.x;
+      vec3 q1v = d + (c + b * t3.y) * t3.y;
+      vec3 q2v = d + (c + b * t3.z) * t3.z;
+      float d0 = dot(q0, q0), d1 = dot(q1v, q1v), d2 = dot(q2v, q2v);
+      tBest = (d0 < d1) ? ((d0 < d2) ? t3.x : t3.z) : ((d1 < d2) ? t3.y : t3.z);
+    }
+  }
+
+  float mt = 1.0 - tBest;
+  vec3 pt = mt * mt * A + 2.0 * mt * tBest * B + tBest * tBest * C;
+  float r = mt * mt * P0.w + 2.0 * mt * tBest * P1.w + tBest * tBest * P2.w;
+  vec3 tang = 2.0 * (mt * a + tBest * (C - B));
+  float dr = 2.0 * (mt * (P1.w - P0.w) + tBest * (P2.w - P1.w));
+  float slope = abs(dr) / max(length(tang), 1e-4);
+  return (length(p - pt) - r) / sqrt(1.0 + min(slope * slope, 2.0));
+}
+
+float sdCurve4(vec3 p, vec4 P0, vec4 P1, vec4 P2, vec4 P3) {
+  vec3 A = P0.xyz, B = P1.xyz, C = P2.xyz, D = P3.xyz;
+  // Coarse 12-interval bracket to locate closest parameter(s)
+  float tBest = 0.0;
+  float minD2 = 1e10;
+  for (int i = 0; i <= 12; i++) {
+    float t = float(i) / 12.0;
+    float mt = 1.0 - t;
+    vec3 pt = (mt * mt * mt) * A + (3.0 * mt * mt * t) * B + (3.0 * mt * t * t) * C + (t * t * t) * D;
+    vec3 diff = pt - p;
+    float d2 = dot(diff, diff);
+    if (d2 < minD2) { minD2 = d2; tBest = t; }
+  }
+  // 4 iterations of Newton-Raphson refinement -> machine-precision continuous cubic Bezier!
+  float t = tBest;
+  for (int it = 0; it < 4; it++) {
+    float mt = 1.0 - t;
+    vec3 pt = (mt * mt * mt) * A + (3.0 * mt * mt * t) * B + (3.0 * mt * t * t) * C + (t * t * t) * D;
+    vec3 d1 = 3.0 * (mt * mt * (B - A) + 2.0 * mt * t * (C - B) + t * t * (D - C));
+    vec3 d2 = 6.0 * (mt * (C - 2.0 * B + A) + t * (D - 2.0 * C + B));
+    vec3 diff = pt - p;
+    float f = dot(diff, d1);
+    float fp = dot(d1, d1) + dot(diff, d2);
+    float denom = max(fp, dot(d1, d1) * 0.5 + 1e-5);
+    t = clamp(t - f / denom, 0.0, 1.0);
+  }
+
+  float mt = 1.0 - t;
+  float w0 = mt * mt * mt, w1 = 3.0 * mt * mt * t, w2 = 3.0 * mt * t * t, w3 = t * t * t;
+  vec3 pt = w0 * A + w1 * B + w2 * C + w3 * D;
+  float r = w0 * P0.w + w1 * P1.w + w2 * P2.w + w3 * P3.w;
+  vec3 tang = 3.0 * (mt * mt * (B - A) + 2.0 * mt * t * (C - B) + t * t * (D - C));
+  float dr = 3.0 * (mt * mt * (P1.w - P0.w) + 2.0 * mt * t * (P2.w - P1.w) + t * t * (P3.w - P2.w));
+  float slope = abs(dr) / max(length(tang), 1e-4);
+  return (length(p - pt) - r) / sqrt(1.0 + min(slope * slope, 2.0));
+}
+
+float sdSpline(vec3 p, const GpuShape sh, int nPts) {
+  vec4 pts[8];
+  pts[0] = sh.cp0R; pts[1] = sh.cp1R; pts[2] = sh.cp2R; pts[3] = sh.cp3R;
+  pts[4] = sh.cp4R; pts[5] = sh.cp5R; pts[6] = sh.cp6R; pts[7] = sh.cp7R;
+  float d = 1e5;
+  for (int i = 0; i < nPts - 1; i++) {
+    vec4 P0 = pts[i];
+    vec4 P1 = pts[i + 1];
+    vec4 T0 = (i == 0) ? (P1 - P0) : 0.5 * (P1 - pts[i - 1]);
+    vec4 T1 = (i + 2 >= nPts) ? (P1 - P0) : 0.5 * (pts[i + 2] - P0);
+    vec4 B0 = P0;
+    vec4 B1 = P0 + T0 * (1.0 / 3.0);
+    vec4 B2 = P1 - T1 * (1.0 / 3.0);
+    vec4 B3 = P1;
+    B1.w = max(B1.w, 0.01);
+    B2.w = max(B2.w, 0.01);
+    // Quick per-segment bounding skip
+    vec3 mid = 0.5 * (P0.xyz + P1.xyz);
+    float segR = 0.68 * length(P1.xyz - P0.xyz) + max(P0.w, P1.w) + 0.12;
+    if (length(p - mid) - segR < d) {
+      d = min(d, sdCurve4(p, B0, B1, B2, B3));
+    }
+  }
+  return d;
+}
+
+float sdTrapezoid(vec3 q, float r1, float r2, float he, float hz, float topOff, float rndV) {
+  // 2D convex trapezoid/triangle with bottom [-r1, r1] at -he, top [topOff-r2, topOff+r2] at +he
+  vec2 v0 = vec2(-r1, -he);
+  vec2 v1 = vec2( r1, -he);
+  vec2 v2 = vec2(topOff + r2, he);
+  vec2 v3 = vec2(topOff - r2, he);
+  vec2 p = q.xy;
+  vec2 e0 = v1 - v0, e1 = v2 - v1, e2 = v3 - v2, e3 = v0 - v3;
+  vec2 p0 = p - v0, p1 = p - v1, p2 = p - v2, p3 = p - v3;
+  vec2 pq0 = p0 - e0 * clamp(dot(p0, e0) / max(dot(e0, e0), 1e-6), 0.0, 1.0);
+  vec2 pq1 = p1 - e1 * clamp(dot(p1, e1) / max(dot(e1, e1), 1e-6), 0.0, 1.0);
+  vec2 pq2 = p2 - e2 * clamp(dot(p2, e2) / max(dot(e2, e2), 1e-6), 0.0, 1.0);
+  vec2 pq3 = p3 - e3 * clamp(dot(p3, e3) / max(dot(e3, e3), 1e-6), 0.0, 1.0);
+  float d2 = min(min(dot(pq0, pq0), dot(pq1, pq1)), min(dot(pq2, pq2), dot(pq3, pq3)));
+  // Winding sign (CCW)
+  float s0 = e0.x * p0.y - e0.y * p0.x;
+  float s1 = e1.x * p1.y - e1.y * p1.x;
+  float s2 = (dot(e2, e2) > 1e-6) ? (e2.x * p2.y - e2.y * p2.x) : 1.0;
+  float s3 = e3.x * p3.y - e3.y * p3.x;
+  float inside = (s0 >= 0.0 && s1 >= 0.0 && s2 >= 0.0 && s3 >= 0.0) ? -1.0 : 1.0;
+  float d2d = inside * sqrt(d2);
+  vec2 w = vec2(d2d + rndV, abs(q.z) - hz + rndV);
+  return min(max(w.x, w.y), 0.0) + length(max(w, 0.0)) - rndV;
+}
+
+float groundDist(vec3 p) {
+  if (uGroundMode <= 0) return 1e5;
+  // When looking from underneath the floor, make ground transparent so the model doesn't vanish!
+  if (uCam.y < -0.98) return 1e5;
+  if (uGroundMode == 5) {
+    float r = length(p.xz);
+    float wallR = 7.5;
+    float curveR = 2.6;
+    float yFloor = p.y + 1.0;
+    float rWall = wallR - r;
+    vec2 qC = vec2(yFloor - curveR, rWall - curveR);
+    if (qC.x < 0.0 && qC.y < 0.0) return curveR - length(qC);
+    return min(yFloor, rWall);
+  }
+  return p.y + 1.0;
+}
+
+float evalShapeDist(const GpuShape sh, vec3 p, out vec3 q0Out) {
+  vec3 pp = p;
+  int mMask = int(sh.modA.x + 0.5);
+  if ((mMask & 1) != 0) pp.x = abs(pp.x);
+  if ((mMask & 2) != 0) pp.y = abs(pp.y);
+  if ((mMask & 4) != 0) pp.z = abs(pp.z);
+
+  if (sh.modB.y > 1.5 && sh.modB.z > 1.5) {
+    float an = TAU / sh.modB.z;
+    float a = atan(pp.z, pp.x);
+    float id = floor(a / an + 0.5);
+    float ca = cos(id * an), sa = sin(id * an);
+    pp.xz = mat2(ca, sa, -sa, ca) * pp.xz;
+  }
+
+  mat3 R = mat3(sh.r0Coat.xyz, sh.r1Pad.xyz, sh.r2Pad.xyz);
+  vec3 q = R * (pp - sh.posType.xyz);
+
+  if (sh.modB.y > 0.5 && sh.modB.y < 1.5 && sh.modB.z > 1.5) {
+    float spc = max(sh.modB.w, 0.05);
+    float halfN = (sh.modB.z - 1.0) * 0.5;
+    float id = clamp(round(q.x / spc + halfN) - halfN, -halfN, halfN);
+    q.x -= id * spc;
+  }
+
+  float taperScale = 1.0;
+  if (abs(sh.modB.x) > 0.001) {
+    float sT = clamp(1.0 + sh.modB.x * q.y, 0.2, 3.0);
+    q.xz /= sT;
+    taperScale = min(sT, 1.0);
+  }
+  if (abs(sh.modA.z) > 0.001) {
+    float ang = sh.modA.z * q.y;
+    float cs = cos(ang), sn = sin(ang);
+    q.xz = mat2(cs, -sn, sn, cs) * q.xz;
+  }
+  if (abs(sh.modA.w) > 0.001) {
+    float ang = sh.modA.w * q.x;
+    float cs = cos(ang), sn = sin(ang);
+    q.xy = mat2(cs, -sn, sn, cs) * q.xy;
+  }
+
+  q0Out = q;
+  vec3 s = sh.sizeRnd.xyz;
+  float rndV = sh.sizeRnd.w;
+  float t = sh.posType.w;
+  float d = 1e5;
+
+  if (t < 0.5) {
+    float pw = sh.r1Pad.w;
+    if (abs(pw - 2.0) < 0.02) {
+      d = length(q) - s.x;
+    } else {
+      vec3 aq = max(abs(q), vec3(1e-6));
+      float lp = pow(pow(aq.x, pw) + pow(aq.y, pw) + pow(aq.z, pw), 1.0 / pw);
+      d = (lp - s.x) * 0.72;
+    }
+  } else if (t < 1.5) {
+    vec3 w = abs(q) - (s - rndV);
+    d = length(max(w, 0.0)) + min(max(w.x, max(w.y, w.z)), 0.0) - rndV;
+  } else if (t < 2.5) {
+    d = length(vec2(length(q.xz) - s.x, q.y)) - s.y;
+  } else if (t < 3.5) {
+    vec2 w = vec2(length(q.xz) - s.x, abs(q.y) - s.y);
+    d = min(max(w.x, w.y), 0.0) + length(max(w, 0.0));
+  } else if (t < 4.5) {
+    q.y -= clamp(q.y, -s.y, s.y);
+    d = length(q) - s.x;
+  } else if (t < 5.5 || (t > 9.5 && t < 10.5)) {
+    float layer = mod(sh.opPad.w, 16.0);
+    vec2 uv = clamp(q.xy / (2.0 * s.xy) + 0.5, 0.0, 1.0);
+    float dd = texture(uImg, vec3(uv, layer)).r * 2.0 * min(s.x, s.y) + length(max(abs(q.xy) - s.xy, 0.0));
+    vec2 w = vec2(dd + rndV, abs(q.z) - s.z + rndV);
+    d = min(max(w.x, w.y), 0.0) + length(max(w, 0.0)) - rndV;
+  } else if (t < 6.5) {
+    d = sdCone(q, max(s.x - rndV, 0.01), max(s.y - rndV, 0.01)) - rndV;
+  } else if (t < 7.5) {
+    d = sdEllipsoid(q, s);
+  } else if (t < 8.5) {
+    d = sdHexPrism(q, max(s.xy - rndV, vec2(0.01))) - rndV;
+  } else if (t < 9.5) {
+    d = sdPyramid(q, s.x, s.y);
+  } else if (t > 11.5 && t < 12.5) {
+    int nPts = clamp(int(sh.extraA.x + 0.5), 3, 8);
+    if (nPts <= 3) d = sdCurve(q, sh.cp0R, sh.cp1R, sh.cp2R);
+    else d = sdSpline(q, sh, nPts);
+  } else if (t > 12.5 && t < 13.5) {
+    d = sdTrapezoid(q, s.x, sh.r2Pad.w, s.y, s.z, sh.extraA.y, rndV);
+  }
+
+  d *= taperScale;
+  if (sh.modA.y > 0.001) d = abs(d) - sh.modA.y;
+  if (sh.extraA.z > 0.001) d = max(d, -(length(q0Out.xz) - sh.extraA.z));
+  return d;
+}
+
+float mapDistNoGround(vec3 p) {
+  float r = 1e5;
+  float stk[4];
+  int sp = 0;
+
+  for (int i = 0; i < uN; i++) {
+    GpuShape sh = shapes[i];
+    float t = sh.posType.w;
+    if (t > 97.5 && t < 98.5) {
+      if (sp < 4) { stk[sp++] = r; r = 1e5; }
+      continue;
+    }
+    if (t > 98.5) {
+      if (sp > 0) r = combDist(stk[--sp], r, sh.albK.w, sh.opPad.x, sh.extraA.w);
+      continue;
+    }
+    if (sh.opPad.x > 2.5) continue;
+
+    if (sh.opPad.y < 1e4 && sh.opPad.x < 0.5) {
+      vec3 pp = p;
+      int mMask = int(sh.modA.x + 0.5);
+      if ((mMask & 1) != 0) pp.x = abs(pp.x);
+      if ((mMask & 2) != 0) pp.y = abs(pp.y);
+      if ((mMask & 4) != 0) pp.z = abs(pp.z);
+      if (length(pp - sh.posType.xyz) - sh.opPad.y > r + sh.albK.w + 0.01) continue;
+    }
+
+    vec3 q0;
+    float d = evalShapeDist(sh, p, q0);
+    r = combDist(r, d, sh.albK.w, sh.opPad.x, sh.extraA.w);
+  }
+  return r;
+}
+
+float mapDist(vec3 p) {
+  return min(mapDistNoGround(p), groundDist(p));
+}
+
+Hit mapMat(vec3 p) {
+  Hit r = emptyHit();
+  Hit stk[4];
+  int sp = 0;
+
+  for (int i = 0; i < uN; i++) {
+    GpuShape sh = shapes[i];
+    float t = sh.posType.w;
+    if (t > 97.5 && t < 98.5) {
+      if (sp < 4) { stk[sp++] = r; r = emptyHit(); }
+      continue;
+    }
+    if (t > 98.5) {
+      if (sp > 0) r = comb(stk[--sp], r, sh.albK.w, sh.opPad.x, sh.extraA.w);
+      continue;
+    }
+
+    if (sh.opPad.y < 1e4) {
+      vec3 pp = p;
+      int mMask = int(sh.modA.x + 0.5);
+      if ((mMask & 1) != 0) pp.x = abs(pp.x);
+      if ((mMask & 2) != 0) pp.y = abs(pp.y);
+      if ((mMask & 4) != 0) pp.z = abs(pp.z);
+      float bd = length(pp - sh.posType.xyz) - sh.opPad.y;
+      if (sh.opPad.x < 0.5 && bd > r.d + sh.albK.w + 0.02) continue;
+      if (sh.opPad.x > 2.5 && bd > sh.albK.w + 0.02) continue;
+    }
+
+    vec3 q0;
+    float d = evalShapeDist(sh, p, q0);
+    vec3 cc = sh.albK.rgb;
+    vec3 s = sh.sizeRnd.xyz;
+
+    // Extruded PNG color texture
+    if (t > 4.5 && t < 5.5 && sh.opPad.w >= 16.0) {
+      float layer = mod(sh.opPad.w, 16.0);
+      vec2 uv = clamp(q0.xy / (2.0 * s.xy) + 0.5, 0.0, 1.0);
+      cc *= texture(uCol, vec3(uv, layer)).rgb;
+    }
+
+    // Surface Graphic / Decal projection
+    if (sh.decParams.x > 0.5) {
+      vec3 ex = (t < 0.5) ? vec3(s.x) :
+                (t < 1.5 || t > 6.5) ? s :
+                (t < 2.5) ? vec3(s.x + s.y, s.x + s.y, s.y) :
+                (t < 3.5 || t < 6.5) ? vec3(s.x, s.y, s.x) :
+                (t < 4.5) ? vec3(s.x, s.y + s.x, s.x) : s;
+      ex = max(ex, vec3(0.01));
+      vec3 ab = ((t > 0.5 && t < 1.5) || t > 4.5) ? abs(q0 / ex) : abs(normalize(q0 + 1e-5));
+      float ly = sh.decParams.x - 1.0;
+      float dm = sh.decParams.y;
+      float tl = sh.decParams.z;
+      vec4 tx;
+      if (dm < 0.5) {
+        tx = texture(uDec, vec3(q0.xy / (2.0 * ex.xy) * tl + 0.5, ly));
+      } else if (dm < 1.5) {
+        vec3 wt = pow(ab, vec3(8.0));
+        wt /= max(wt.x + wt.y + wt.z, 1e-5);
+        tx = wt.z * texture(uDec, vec3(q0.xy / (2.0 * ex.xy) * tl + 0.5, ly)) +
+             wt.x * texture(uDec, vec3(q0.zy / (2.0 * ex.zy) * tl + 0.5, ly)) +
+             wt.y * texture(uDec, vec3(q0.xz / (2.0 * ex.xz) * tl + 0.5, ly));
+      } else if (dm < 2.5) {
+        tx = texture(uDec, vec3(atan(q0.x, q0.z) / TAU * tl + 0.5, q0.y / (2.0 * ex.y) * tl + 0.5, ly));
+      } else {
+        tx = texture(uDec, vec3(atan(q0.x, q0.z) / TAU * tl + 0.5, asin(clamp(q0.y / max(length(q0), 1e-5), -1.0, 1.0)) / PI * tl + 0.5, ly));
+      }
+      cc = mix(cc, tx.rgb, tx.a * sh.decParams.w);
+    }
+
+    Hit cur = Hit(d, cc, sh.matA.x, sh.matA.y, sh.emiSss.rgb, sh.matA.z, sh.matA.w, sh.emiSss.w, sh.r0Coat.w);
+    r = comb(r, cur, sh.albK.w, sh.opPad.x, sh.extraA.w);
+  }
+
+  float g = groundDist(p);
+  if (g < r.d) {
+    if (uGroundMode == 1) {
+      float c = mod(floor(p.x) + floor(p.z), 2.0);
+      r = Hit(g, vec3(0.28 + 0.24 * c), 0.55, 0.0, vec3(0.0), 0.0, 1.5, 0.0, 0.0);
+    } else if (uGroundMode == 2) {
+      r = Hit(g, uGroundCol, 0.82, 0.0, vec3(0.0), 0.0, 1.5, 0.0, 0.0);
+    } else if (uGroundMode == 3) {
+      r = Hit(g, uGroundCol, 0.08, 0.15, vec3(0.0), 0.0, 1.5, 0.0, 0.0);
+    } else if (uGroundMode == 4) {
+      r = Hit(g, vec3(0.85), 0.9, 0.0, vec3(0.0), 0.0, 1.5, 0.0, 0.0);
+    } else {
+      r = Hit(g, uBackdropCol, 0.88, 0.0, vec3(0.0), 0.0, 1.5, 0.0, 0.0);
+    }
+  }
+  return r;
+}
+
+float march(vec3 ro, vec3 rd, float side, float maxT) {
+  float t = 0.0;
+  for (int i = 0; i < 96; i++) {
+    vec3 p = ro + rd * t;
+    float d = (uGroundMode == 5 ? mapDist(p) : mapDistNoGround(p)) * side;
+    if (d < 0.0008 * t + 0.0004) return t;
+    t += max(d * 0.94, 0.001);
+    if (t > maxT) break;
+  }
+  return -1.0;
+}
+
+float intersectFlatGround(vec3 ro, vec3 rd, float side) {
+  if (side < 0.0 || uGroundMode < 1 || uGroundMode > 4) return -1.0;
+  if (uCam.y < -0.98) return -1.0;
+  if (rd.y >= -1e-5) return -1.0;
+  float tg = (-1.0 - ro.y) / rd.y;
+  return (tg > 0.001 && tg < 160.0) ? tg : -1.0;
+}
+
+Hit groundHitAt(vec3 p) {
+  if (uGroundMode == 1) {
+    float c = mod(floor(p.x) + floor(p.z), 2.0);
+    return Hit(0.0, vec3(0.28 + 0.24 * c), 0.55, 0.0, vec3(0.0), 0.0, 1.5, 0.0, 0.0);
+  } else if (uGroundMode == 2) {
+    return Hit(0.0, uGroundCol, 0.82, 0.0, vec3(0.0), 0.0, 1.5, 0.0, 0.0);
+  } else if (uGroundMode == 3) {
+    return Hit(0.0, uGroundCol, 0.08, 0.15, vec3(0.0), 0.0, 1.5, 0.0, 0.0);
+  }
+  return Hit(0.0, vec3(0.85), 0.9, 0.0, vec3(0.0), 0.0, 1.5, 0.0, 0.0);
+}
+
+bool shadowRay(vec3 ro, vec3 rd, float maxT) {
+  float t = 0.015;
+  for (int i = 0; i < 36; i++) {
+    // Only test scene shapes (so the studio cyclorama backdrop never casts dark self-shadows)
+    float d = mapDistNoGround(ro + rd * t);
+    if (d < 0.0008) return true;
+    t += max(abs(d) * 0.96, 0.004);
+    if (t > maxT) break;
+  }
+  return false;
+}
+
+float calcAO(vec3 p, vec3 n) {
+  float occ = 0.0, sca = 1.0;
+  for (int i = 0; i < 4; i++) {
+    float h = 0.02 + 0.095 * float(i);
+    occ += (h - mapDist(p + h * n)) * sca;
+    sca *= 0.70;
+  }
+  return clamp(1.0 - 2.3 * occ, 0.14, 1.0);
+}
+
+float softShadow(vec3 ro, vec3 rd, float maxT, float kSoft) {
+  float res = 1.0;
+  float t = 0.02;
+  for (int i = 0; i < 24; i++) {
+    float h = mapDistNoGround(ro + rd * t);
+    if (h < 0.001) return 0.0;
+    res = min(res, kSoft * h / t);
+    t += clamp(h, 0.025, 0.45);
+    if (t > maxT) break;
+  }
+  return clamp(res, 0.0, 1.0);
+}
+
+vec3 calcNormal(vec3 p) {
+  vec2 e = vec2(1.0, -1.0) * 0.0005;
+  return normalize(
+    e.xyy * mapDist(p + e.xyy) +
+    e.yyx * mapDist(p + e.yyx) +
+    e.yxy * mapDist(p + e.yxy) +
+    e.xxx * mapDist(p + e.xxx)
+  );
+}
+
+vec3 sampleStudioEnv(vec3 d) {
+  vec3 col;
+  if (uGroundMode == 5) {
+    vec3 top = vec3(1.12, 1.06, 0.98);
+    vec3 mid = uBackdropCol * 1.05;
+    col = mix(mid, top, pow(clamp(d.y * 0.5 + 0.5, 0.0, 1.0), 1.35));
+  } else {
+    vec3 horizon = vec3(0.76, 0.82, 0.92);
+    vec3 zenith = vec3(0.20, 0.36, 0.72);
+    vec3 ground = vec3(0.11, 0.12, 0.15);
+    col = d.y >= 0.0
+      ? mix(horizon, zenith, pow(clamp(d.y, 0.0, 1.0), 0.7))
+      : mix(horizon * 0.38, ground, clamp(-d.y * 2.5, 0.0, 1.0));
+  }
+  // Procedural 3-point Studio Softbox highlights for crisp metallic / glass / car-paint reflections
+  float keyBox = smoothstep(0.78, 0.96, dot(d, normalize(vec3(0.45, 0.78, 0.42))));
+  float fillStrip = smoothstep(0.84, 0.97, dot(d, normalize(vec3(-0.82, 0.32, 0.45))));
+  float rimStrip = smoothstep(0.86, 0.98, dot(d, normalize(vec3(-0.20, 0.45, -0.86))));
+  col += vec3(1.65, 1.56, 1.42) * keyBox;
+  col += vec3(0.68, 0.82, 1.05) * fillStrip;
+  col += vec3(1.10, 0.95, 0.80) * rimStrip;
+  return col * uSky;
+}
+
+vec3 sampleSky(vec3 d) {
+  return sampleStudioEnv(d);
+}
+
+float schlick(float cosTheta, float f0) {
+  return f0 + (1.0 - f0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
+
+void main() {
+  ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+  // In Render mode, trace a 2x2 interleaved checkerboard (1/4 of screen per frame) so Windows stays 60 FPS responsive!
+  if (uTileIdx >= 0) {
+    px = px * 2 + ivec2(uTileIdx & 1, (uTileIdx >> 1) & 1);
+  }
+  if (px.x >= int(uRes.x) || px.y >= int(uRes.y)) return;
+
+  st = uint(px.x) + uint(px.y) * uint(uRes.x) + uint(uF) * uint(uRes.x * uRes.y) + 17u;
+  pcg(); pcg();
+
+  vec3 fw = normalize(uTarget - uCam);
+  vec3 rt = normalize(cross(fw, vec3(0.0, 1.0, 0.0)));
+  vec3 u = cross(rt, fw);
+
+  vec2 jitter = (uModelMode > 0) ? vec2(0.5) : vec2(rnd(), rnd());
+  vec2 uv = (vec2(px) + jitter - 0.5 * uRes - uOff) / uRes.y;
+
+  vec3 ro, rd;
+  if (uOrtho > 0) {
+    ro = uCam + (rt * uv.x + u * uv.y) * uOrthoScale;
+    rd = fw;
+  } else {
+    ro = uCam;
+    rd = normalize(fw * uFocal + rt * uv.x + u * uv.y);
+    if (uModelMode == 0 && uDofAper > 0.0005) {
+      vec3 focusPt = ro + rd * uDofFocus;
+      vec2 disk = randDisk() * uDofAper;
+      ro += rt * disk.x + u * disk.y;
+      rd = normalize(focusPt - ro);
+    }
+  }
+
+  if (uModelMode > 0) {
+    float tG = intersectFlatGround(ro, rd, 1.0);
+    float maxM = (tG > 0.0) ? min(tG, 55.0) : 55.0;
+    float t = march(ro, rd, 1.0, maxM);
+    bool hitGround = false;
+    if (t < 0.0 && tG > 0.0) { t = tG; hitGround = true; }
+    if (t < 0.0) {
+      vec3 bg = mix(vec3(0.09, 0.10, 0.13), vec3(0.16, 0.18, 0.23), clamp(uv.y + 0.5, 0.0, 1.0));
+      imageStore(uAccum, px, vec4(bg, 1.0));
+      return;
+    }
+    vec3 p = ro + rd * t;
+    Hit hit = hitGround ? groundHitAt(p) : mapMat(p);
+    vec3 n = hitGround ? vec3(0.0, 1.0, 0.0) : calcNormal(p);
+    float ao = hitGround ? clamp(0.40 + 0.60 * clamp(mapDistNoGround(p) * 1.5, 0.0, 1.0), 0.30, 1.0) : calcAO(p, n);
+
+    vec3 keyDir = normalize(uSun);
+    vec3 fillDir = normalize(-rt * 0.72 + u * 0.48 - fw * 0.35);
+    vec3 rimDir = normalize(-keyDir * 0.65 + vec3(0.0, 0.65, 0.0));
+    float ndv = max(dot(n, -rd), 0.0);
+    float sh = softShadow(p + n * 0.012, keyDir, 12.0, 10.0);
+
+    float wrap = max((dot(n, keyDir) + hit.sss * 0.65) / (1.0 + hit.sss * 0.65), 0.0);
+    float fill = max(dot(n, fillDir), 0.0) * 0.30;
+    float hemi = (n.y * 0.5 + 0.5) * 0.34 + 0.14;
+
+    // Studio IBL Reflection + GGX-like Specular for crisp metallic, glass, and clearcoat shading
+    vec3 reflDir = reflect(rd, n);
+    vec3 envRefl = mix(sampleStudioEnv(reflDir), sampleStudioEnv(normalize(mix(reflDir, n, 0.65))), hit.rough);
+    vec3 F0 = mix(vec3(0.04), hit.alb, hit.metal);
+    vec3 F = F0 + (1.0 - F0) * pow(1.0 - ndv, 5.0);
+
+    vec3 hVec = normalize(keyDir - rd);
+    float rough = clamp(hit.rough, 0.04, 1.0);
+    float specPow = mix(180.0, 8.0, rough * rough);
+    float specNorm = (specPow + 2.0) * 0.032;
+    vec3 directSpec = F * pow(max(dot(n, hVec), 0.0), specPow) * specNorm * uSunCol * (0.35 + 0.65 * sh);
+
+    vec3 diffuseCol = hit.alb * (1.0 - hit.metal * 0.92) * (1.0 - hit.trans * 0.85);
+    vec3 litDiff = diffuseCol * (wrap * (0.28 + 0.72 * sh) * uSunCol + fill * vec3(0.82, 0.88, 1.0) + hemi * vec3(0.92, 0.95, 1.0)) * ao;
+    vec3 envContrib = envRefl * F * mix(0.95, 0.18, rough) * (0.35 + 0.65 * ao);
+
+    // Clearcoat & Rim accent
+    float coatF = schlick(ndv, 0.04) * hit.coat;
+    vec3 coatRefl = sampleStudioEnv(reflDir) * coatF * 0.85;
+    float rim = pow(1.0 - ndv, 3.5) * max(dot(n, rimDir), 0.0) * 0.32;
+
+    // Stylized Glass preview in Model mode
+    vec3 glassCol = vec3(0.0);
+    if (hit.trans > 0.05) {
+      vec3 refrEnv = sampleStudioEnv(refract(rd, n, 1.0 / max(hit.ior, 1.05)));
+      glassCol = refrEnv * mix(vec3(1.0), hit.alb, 0.45) * hit.trans * (1.0 - F.r);
+    }
+
+    vec3 col = litDiff + directSpec + envContrib + coatRefl + glassCol + vec3(rim) + hit.emi;
+    if (hitGround) {
+      float fog = clamp((t - 22.0) / 90.0, 0.0, 1.0);
+      vec3 bg = mix(vec3(0.09, 0.10, 0.13), vec3(0.16, 0.18, 0.23), clamp(uv.y + 0.5, 0.0, 1.0));
+      col = mix(col, bg, fog);
+    }
+    imageStore(uAccum, px, vec4(col, 1.0));
+    return;
+  }
+
+  vec3 col = vec3(0.0);
+  vec3 thr = vec3(1.0);
+  float side = 1.0;
+  int glassBonus = 0;
+
+  for (int b = 0; b < 8; b++) {
+    if (b >= uB) break;
+    float tG = intersectFlatGround(ro, rd, side);
+    float maxM = (tG > 0.0) ? min(tG, 55.0) : 55.0;
+    float t = march(ro, rd, side, maxM);
+    bool hitGround = false;
+    if (t < 0.0 && tG > 0.0) { t = tG; hitGround = true; }
+    if (t < 0.0) {
+      col += thr * sampleSky(rd);
+      break;
+    }
+
+    vec3 p = ro + rd * t;
+    Hit hit = hitGround ? groundHitAt(p) : mapMat(p);
+    vec3 n = hitGround ? vec3(0.0, 1.0, 0.0) : (calcNormal(p) * side);
+    if (dot(n, rd) > 0.0) n = -n;
+
+    col += thr * hit.emi;
+
+    if (uGroundMode == 4 && b == 0 && abs(p.y + 1.0) < 0.004) {
+      vec3 sd = normalize(uSun + randSphere() * 0.045);
+      bool inShadow = shadowRay(p + n * 0.005, sd, 22.0);
+      vec3 bg = sampleSky(rd);
+      col += thr * (inShadow ? bg * 0.35 : bg);
+      break;
+    }
+
+    float rough = clamp(hit.rough, 0.02, 1.0);
+    float cosTheta = clamp(dot(-rd, n), 0.0, 1.0);
+
+    if (hit.coat > 0.01 && side > 0.0) {
+      float coatFresnel = schlick(cosTheta, 0.04) * hit.coat;
+      if (rnd() < coatFresnel) {
+        rd = normalize(reflect(rd, n) + randSphere() * 0.018);
+        ro = p + n * 0.005;
+        continue;
+      }
+    }
+
+    if (hit.trans > 0.01 && rnd() < hit.trans) {
+      float eta = side > 0.0 ? (1.0 / hit.ior) : hit.ior;
+      float f0 = pow((1.0 - hit.ior) / (1.0 + hit.ior), 2.0);
+      float fresnel = schlick(cosTheta, f0);
+      vec3 refr = refract(rd, n, eta);
+      if (length(refr) < 0.001 || rnd() < fresnel) {
+        rd = normalize(reflect(rd, n) + randSphere() * (rough * rough * 0.35));
+        ro = p + n * 0.005;
+      } else {
+        rd = normalize(refr + randSphere() * (rough * rough * 0.25));
+        ro = p - n * 0.006;
+        side = -side;
+        thr *= mix(vec3(1.0), hit.alb, 0.12);
+      }
+      // Don't starve thin glass of bounces on internal exit (capped at 2 bonus steps)
+      if (side < 0.0 && glassBonus < 2) { b--; glassBonus++; }
+      continue;
+    }
+
+    float f0Scalar = mix(0.04, 0.95, hit.metal);
+    float specProb = clamp(schlick(cosTheta, f0Scalar), 0.04, 0.98);
+    if (hit.metal > 0.5) specProb = mix(specProb, 1.0, hit.metal);
+
+    if (rnd() < specProb) {
+      vec3 refl = reflect(rd, n);
+      vec3 specDir = normalize(refl + randSphere() * (rough * rough));
+      if (dot(specDir, n) < 0.0) specDir = normalize(n + randSphere());
+      vec3 tint = mix(vec3(1.0), hit.alb, hit.metal);
+      vec3 sd = normalize(uSun + randSphere() * 0.05);
+      float ndl = dot(n, sd);
+      if (ndl > 0.0 && dot(refl, sd) > 1.0 - rough * 0.5 && !shadowRay(p + n * 0.005, sd, 22.0)) {
+        col += thr * tint * uSunCol * uSunI * 0.35;
+      }
+      rd = specDir;
+      thr *= tint;
+    } else {
+      vec3 sd = normalize(uSun + randSphere() * 0.06);
+      float nl = dot(n, sd);
+      if (nl > 0.0 && !shadowRay(p + n * 0.005, sd, 22.0)) {
+        col += thr * hit.alb * uSunCol * nl * uSunI;
+      }
+      if (hit.sss > 0.01) {
+        float thick = clamp(-mapDist(p - n * 0.22) * 3.5, 0.0, 1.0);
+        float transTerm = (1.0 - thick * 0.65) * hit.sss;
+        float wrap = clamp((dot(n, sd) + 0.65) / 1.65, 0.0, 1.0);
+        float backGlow = pow(clamp(dot(-rd, sd), 0.0, 1.0), 2.5) * 0.5;
+        vec3 sssTint = pow(max(hit.alb, vec3(0.01)), vec3(0.7)) * vec3(1.15, 1.0, 0.85);
+        col += thr * sssTint * uSunCol * (wrap * 0.32 + backGlow) * transTerm * uSunI;
+      }
+      if (uPtOn > 0) {
+        vec3 toL = uPtPos + randSphere() * 0.12 - p;
+        float distL = length(toL);
+        vec3 lDir = toL / max(distL, 1e-4);
+        float nlP = dot(n, lDir);
+        if (nlP > 0.0 && !shadowRay(p + n * 0.005, lDir, distL - 0.05)) {
+          float atten = 1.0 / (1.0 + distL * distL * 0.35);
+          col += thr * hit.alb * uPtCol * nlP * uPtI * atten;
+        }
+      }
+      rd = normalize(n + randSphere());
+      thr *= hit.alb;
+    }
+
+    ro = p + n * 0.005;
+
+    if (b >= 3) {
+      float pSurv = clamp(max(thr.r, max(thr.g, thr.b)), 0.08, 0.95);
+      if (rnd() > pSurv) break;
+      thr /= pSurv;
+    }
+  }
+
+  vec3 sampleCol = clamp(col, vec3(0.0), vec3(14.0));
+  vec3 prev = (uF > 0.5) ? imageLoad(uAccum, px).rgb : vec3(0.0);
+  imageStore(uAccum, px, vec4(mix(prev, sampleCol, 1.0 / (uF + 1.0)), 1.0));
+}

@@ -1,0 +1,1834 @@
+#include "ui.h"
+#include "exporter.h"
+#include "schematics.h"
+#include "imgui.h"
+#include <cstdio>
+#include <cstring>
+#include <cctype>
+#include <sstream>
+#include <algorithm>
+
+static const char* SHAPE_NAMES[] = {
+  "Sphere", "Box", "Torus", "Cylinder", "Capsule", "Image",
+  "Cone", "Ellipsoid", "Hex Prism", "Pyramid", "Text", "Group", "Curve", "Trapezoid"
+};
+static const char* CSG_NAMES[] = {"Union", "Subtract", "Intersect", "Paint"};
+static const char* CSG_SHORT[] = {"", "[sub]", "[int]", "[pnt]"};
+static const char* GROUND_NAMES[] = {"Off", "Checkerboard", "Matte Studio", "Reflective Floor", "Shadow Catcher", "Studio Cyclorama"};
+static const char* ARRAY_NAMES[] = {"None", "Linear (X)", "Radial (Y)"};
+static const char* DECAL_NAMES[] = {"Planar", "Box (Triplanar)", "Cylinder Wrap", "Sphere Wrap"};
+
+// Map ShapeType -> sprite sheet icon index (8x4 atlas)
+static int shapeToIcon(int type) {
+  switch (type) {
+    case SHAPE_SPHERE:    return 0;
+    case SHAPE_BOX:       return 1;
+    case SHAPE_TORUS:     return 2;
+    case SHAPE_CYLINDER:  return 3;
+    case SHAPE_CAPSULE:   return 4;
+    case SHAPE_CONE:      return 5;
+    case SHAPE_TRAPEZOID: return 6;
+    case SHAPE_CURVE:     return 7;
+    case SHAPE_GROUP:     return 8;
+    case SHAPE_IMAGE:     return 9;
+    case SHAPE_TEXT:      return 9;
+    case SHAPE_ELLIPSOID: return 0;
+    case SHAPE_HEXPRISM:  return 3;
+    case SHAPE_PYRAMID:   return 5;
+    default:              return 1;
+  }
+}
+
+static bool iconButton(const TextureBank& tex, const char* id, int iconIdx, float sz, bool active, const char* tip) {
+  ImTextureID tid = (ImTextureID)(intptr_t)tex.iconTex();
+  int col = iconIdx % 8;
+  int row = iconIdx / 8;
+  float pad = 0.004f;
+  ImVec2 uv0(col / 8.0f + pad, row / 4.0f + pad);
+  ImVec2 uv1((col + 1) / 8.0f - pad, (row + 1) / 4.0f - pad);
+
+  ImVec4 bg = active ? ImVec4(0.90f, 0.60f, 0.29f, 0.34f) : ImVec4(0.13f, 0.15f, 0.20f, 1.0f);
+  ImVec4 tint = active ? ImVec4(0.98f, 0.72f, 0.36f, 1.0f) : ImVec4(0.84f, 0.86f, 0.90f, 0.95f);
+
+  if (active) ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.92f, 0.62f, 0.30f, 1.0f));
+  bool clicked = false;
+  if (tex.iconTex()) {
+    clicked = ImGui::ImageButton(id, tid, ImVec2(sz, sz), uv0, uv1, bg, tint);
+  } else {
+    clicked = ImGui::Button(id, ImVec2(sz + 8, sz + 8));
+  }
+  if (active) ImGui::PopStyleColor();
+  if (tip && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
+  return clicked;
+}
+
+static void drawMiniIcon(const TextureBank& tex, int iconIdx, float sz, ImVec4 tint) {
+  if (!tex.iconTex()) return;
+  int col = iconIdx % 8, row = iconIdx / 8;
+  ImGui::Image((ImTextureID)(intptr_t)tex.iconTex(), ImVec2(sz, sz),
+    ImVec2(col / 8.0f + 0.004f, row / 4.0f + 0.004f),
+    ImVec2((col + 1) / 8.0f - 0.004f, (row + 1) / 4.0f - 0.004f), tint);
+}
+
+void applyRayFieldTheme(bool dark) {
+  ImGuiStyle& s = ImGui::GetStyle();
+  s.WindowRounding = 0.0f;
+  s.FrameRounding = 4.0f;
+  s.GrabRounding = 3.0f;
+  s.PopupRounding = 6.0f;
+  s.ScrollbarRounding = 4.0f;
+  s.WindowBorderSize = 1.0f;
+  s.FrameBorderSize = 1.0f;
+  s.ItemSpacing = ImVec2(5, 4);
+  s.FramePadding = ImVec2(6, 3);
+  s.WindowPadding = ImVec2(7, 6);
+
+  ImVec4* c = s.Colors;
+  if (dark) {
+    ImGui::StyleColorsDark();
+    // 3-Tier Obsidian / Brushed Steel / Warm Amber Depth Hierarchy
+    c[ImGuiCol_WindowBg]         = ImVec4(0.082f, 0.094f, 0.122f, 1.00f); // Tier 1: Panel Base (#151820)
+    c[ImGuiCol_ChildBg]          = ImVec4(0.055f, 0.064f, 0.085f, 1.00f); // Tier 0: Deep Recessed Well (#0e1016)
+    c[ImGuiCol_PopupBg]          = ImVec4(0.090f, 0.104f, 0.136f, 0.98f);
+    c[ImGuiCol_Border]           = ImVec4(0.145f, 0.168f, 0.220f, 1.00f);
+    c[ImGuiCol_Separator]        = ImVec4(0.145f, 0.168f, 0.220f, 0.85f);
+    c[ImGuiCol_FrameBg]          = ImVec4(0.062f, 0.072f, 0.096f, 1.00f); // Recessed input
+    c[ImGuiCol_FrameBgHovered]   = ImVec4(0.115f, 0.135f, 0.180f, 1.00f);
+    c[ImGuiCol_FrameBgActive]    = ImVec4(0.155f, 0.182f, 0.240f, 1.00f);
+    c[ImGuiCol_MenuBarBg]        = ImVec4(0.063f, 0.074f, 0.098f, 1.00f); // Matches Win32 Dark Caption (#101319)
+    c[ImGuiCol_Button]           = ImVec4(0.115f, 0.132f, 0.175f, 1.00f); // Tier 2: Elevated Control
+    c[ImGuiCol_ButtonHovered]    = ImVec4(0.175f, 0.200f, 0.262f, 1.00f);
+    c[ImGuiCol_ButtonActive]     = ImVec4(0.90f, 0.60f, 0.29f, 0.95f);
+    c[ImGuiCol_Header]           = ImVec4(0.115f, 0.134f, 0.178f, 0.95f);
+    c[ImGuiCol_HeaderHovered]    = ImVec4(0.90f, 0.60f, 0.29f, 0.26f);
+    c[ImGuiCol_HeaderActive]     = ImVec4(0.90f, 0.60f, 0.29f, 0.42f);
+    c[ImGuiCol_SliderGrab]       = ImVec4(0.90f, 0.60f, 0.29f, 1.00f);
+    c[ImGuiCol_SliderGrabActive] = ImVec4(0.96f, 0.70f, 0.38f, 1.00f);
+    c[ImGuiCol_CheckMark]        = ImVec4(0.94f, 0.66f, 0.33f, 1.00f);
+    c[ImGuiCol_Text]             = ImVec4(0.91f, 0.92f, 0.95f, 1.00f);
+    c[ImGuiCol_TextDisabled]     = ImVec4(0.50f, 0.55f, 0.64f, 1.00f);
+  } else {
+    ImGui::StyleColorsLight();
+    c[ImGuiCol_SliderGrab]       = ImVec4(0.79f, 0.48f, 0.15f, 1.0f);
+    c[ImGuiCol_CheckMark]        = ImVec4(0.79f, 0.48f, 0.15f, 1.0f);
+  }
+}
+
+static bool rayPlaneHit(const Vec3& ro, const Vec3& rd, const Vec3& P, const Vec3& n, Vec3& out) {
+  float den = vDot(rd, n);
+  if (std::abs(den) < 1e-4f) return false;
+  float t = vDot(P - ro, n) / den;
+  if (t < 0.0f) return false;
+  out = ro + rd * t;
+  return true;
+}
+
+static bool axisParam(const Vec3& P0, const Vec3& u, const Vec3& ro, const Vec3& rd, float& outT) {
+  Vec3 w = P0 - ro;
+  float b = vDot(u, rd), d = vDot(u, w), e = vDot(rd, w);
+  float den = 1.0f - b * b;
+  if (den < 1e-4f) return false;
+  outT = (b * e - d) / den;
+  return true;
+}
+
+static void addNewShape(SceneState& state, int type, const Vec3* atPos = nullptr) {
+  if ((int)state.ops.size() >= MAX_GPU_SHAPES) return;
+  std::string nm = std::string(SHAPE_NAMES[type]) + " " + std::to_string(state.ops.size() + 1);
+  Shape s = state.mk(nm, type);
+  s.col = SceneState::hexCol(0x7aa2ff);
+  if (type == SHAPE_CURVE) {
+    s.col = SceneState::hexCol(0x90b83a);
+    s.curveCount = 5;
+    s.cp[0] = {-0.90f,  0.00f, 0.0f};
+    s.cp[1] = {-0.45f,  0.48f, 0.0f};
+    s.cp[2] = { 0.00f, -0.35f, 0.0f};
+    s.cp[3] = { 0.45f,  0.48f, 0.0f};
+    s.cp[4] = { 0.90f,  0.00f, 0.0f};
+    for (int i = 0; i < 8; i++) s.cr[i] = 0.09f;
+  }
+  if (type == SHAPE_TRAPEZOID) { s.col = SceneState::hexCol(0xe59a4a); s.size = {0.5f, 0.5f, 0.25f}; s.trapTopWidth = 0.22f; }
+  if (atPos) s.pos = *atPos;
+  state.ops.push_back(s);
+  state.selId = s.id;
+  state.commitUndo();
+  state.sceneDirty = state.renderDirty = true;
+}
+
+static void importPngShape(SceneState& state, TextureBank& texBank) {
+  int slot = texBank.findFreeImgSlot(state.ops);
+  if (slot < 0) { state.statusMsg = "Max 8 image shapes at once."; return; }
+  std::string path = openLoadDialog("Images (*.png;*.jpg;*.jpeg;*.bmp)\0*.png;*.jpg;*.jpeg;*.bmp\0All Files (*.*)\0*.*\0");
+  if (path.empty()) return;
+  std::string err;
+  if (!texBank.loadImageSdf(path, slot, err)) { state.statusMsg = err; return; }
+  size_t sl = path.find_last_of("\\/");
+  std::string nm = (sl != std::string::npos) ? path.substr(sl + 1) : path;
+  size_t dt = nm.find_last_of('.');
+  if (dt != std::string::npos) nm = nm.substr(0, dt);
+  Shape s = state.mk(nm.empty() ? "Image" : nm, SHAPE_IMAGE);
+  s.imgSlot = slot; s.useImgCol = true; s.size = {1.2f, 1.2f, 0.15f}; s.rnd = 0.02f; s.col = {1,1,1};
+  state.ops.push_back(s);
+  state.selId = s.id;
+  state.commitUndo();
+  state.sceneDirty = state.renderDirty = true;
+  state.statusMsg = "Extruded PNG: " + nm;
+}
+
+static void addTextShape(SceneState& state, TextureBank& texBank, const Vec3* atPos = nullptr) {
+  if ((int)state.ops.size() >= MAX_GPU_SHAPES) return;
+  int slot = texBank.findFreeImgSlot(state.ops);
+  if (slot < 0) { state.statusMsg = "Max 8 text/image shapes at once."; return; }
+  std::string err;
+  if (!texBank.renderTextSdf("BLENDRAY", 0, slot, err)) { state.statusMsg = err; return; }
+  Shape s = state.mk("Text " + std::to_string(state.ops.size() + 1), SHAPE_TEXT);
+  s.imgSlot = slot;
+  s.textStr = "BLENDRAY";
+  s.fontIdx = 0;
+  s.useImgCol = false;
+  s.size = {1.3f, 0.8f, 0.14f};
+  s.rnd = 0.015f;
+  s.col = SceneState::hexCol(0xe59a4a);
+  s.roughness = 0.28f;
+  s.metallic = 0.35f;
+  if (atPos) s.pos = *atPos;
+  state.ops.push_back(s);
+  state.selId = s.id;
+  state.commitUndo();
+  state.sceneDirty = state.renderDirty = true;
+  state.statusMsg = "Added 3D Text shape.";
+}
+
+static void applyDecalToSelected(SceneState& state, TextureBank& texBank, Shape* o) {
+  if (!o || o->type == SHAPE_GROUP) return;
+  int slot = texBank.findFreeDecSlot(state.ops, o->decSlot);
+  if (slot < 0) { state.statusMsg = "Max 8 graphics at once."; return; }
+  std::string path = openLoadDialog("Images (*.png;*.jpg;*.jpeg;*.bmp)\0*.png;*.jpg;*.jpeg;*.bmp\0All Files (*.*)\0*.*\0");
+  if (path.empty()) return;
+  std::string err;
+  if (!texBank.loadDecal(path, slot, err)) { state.statusMsg = err; return; }
+  o->decSlot = slot;
+  state.commitUndo();
+  state.sceneDirty = state.renderDirty = true;
+  state.statusMsg = "Applied surface graphic.";
+}
+
+static void doExportMesh(SceneState& state, int fmt) {
+  const char* filter = fmt == 0 ? "Wavefront OBJ (*.obj)\0*.obj\0" : (fmt == 1 ? "Binary STL (*.stl)\0*.stl\0" : "glTF Binary (*.glb)\0*.glb\0");
+  const char* ext = fmt == 0 ? "obj" : (fmt == 1 ? "stl" : "glb");
+  const char* def = fmt == 0 ? "blendray_model.obj" : (fmt == 1 ? "blendray_model.stl" : "blendray_model.glb");
+  std::string path = openSaveDialog(filter, ext, def);
+  if (path.empty()) return;
+  MeshData m = buildMeshMultiThreaded(state.ops, state.G.exportRes);
+  if (m.T.empty()) { state.statusMsg = "Export failed: empty mesh."; return; }
+  bool ok = (fmt == 0) ? exportObjFile(m, path) : (fmt == 1 ? exportStlFile(m, path) : exportGlbFile(m, path));
+  if (ok) {
+    char buf[160];
+    std::snprintf(buf, sizeof(buf), "Exported (%d verts, %d tris)", m.nv, (int)(m.T.size() / 3));
+    state.statusMsg = buf;
+  } else {
+    state.statusMsg = "Failed to write file.";
+  }
+}
+
+static void spawnArrayDupsIfNeeded(UiContext& ui, SceneState& state, Shape* src) {
+  ui.dupIds.clear();
+  if (!src || state.arrayDupCount <= 1) return;
+  int extra = state.arrayDupCount - 1;
+  int srcIdx = state.selectedIndex();
+  if (srcIdx < 0) return;
+  for (int i = 0; i < extra; i++) {
+    if ((int)state.ops.size() >= MAX_GPU_SHAPES) break;
+    Shape cp = *src;
+    cp.id = state.allocId();
+    cp.name = src->name + " #" + std::to_string(i + 2);
+    state.ops.insert(state.ops.begin() + srcIdx + 1 + i, cp);
+    ui.dupIds.push_back(cp.id);
+  }
+}
+
+static void updateArrayDups(UiContext& ui, SceneState& state, const Shape* src) {
+  if (ui.dupIds.empty() || !src) return;
+  int n = (int)ui.dupIds.size();
+  for (int i = 0; i < n; i++) {
+    float frac = (float)(i + 1) / (float)(n + 1);
+    for (auto& d : state.ops) {
+      if (d.id == ui.dupIds[i]) {
+        d.pos  = ui.dragStartPos  + (src->pos  - ui.dragStartPos)  * frac;
+        d.size = ui.dragStartSize + (src->size - ui.dragStartSize) * frac;
+        d.rot  = ui.dragStartRot  + (src->rot  - ui.dragStartRot)  * frac;
+        break;
+      }
+    }
+  }
+}
+
+static bool resetOnRightClick(float& val, float defVal, SceneState& state) {
+  if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
+    val = defVal;
+    state.commitUndo();
+    state.sceneDirty = state.renderDirty = true;
+    return true;
+  }
+  return false;
+}
+
+// Custom textured RayField slider using assets/sliders_sheet.png (recessed groove + warm amber glow + steel/amber thumb + right-click reset)
+static bool raySliderFloat(const TextureBank& tex, const char* label, float& val, float minV, float maxV, float defV, SceneState& state, const char* fmt = "%.2f") {
+  if (!tex.sliderTex()) {
+    bool c = ImGui::SliderFloat(label, &val, minV, maxV, fmt);
+    if (resetOnRightClick(val, defV, state)) c = true;
+    return c;
+  }
+
+  ImGui::PushID(label);
+  float availW = ImGui::GetContentRegionAvail().x;
+  float h = 24.0f;
+  ImVec2 pos = ImGui::GetCursorScreenPos();
+
+  // Label on top-left, value on top-right, textured slider track below
+  ImGui::TextDisabled("%s", label);
+  char valBuf[32];
+  std::snprintf(valBuf, sizeof(valBuf), fmt, val);
+  ImVec2 vs = ImGui::CalcTextSize(valBuf);
+  ImGui::SameLine(availW - vs.x);
+  ImGui::Text("%s", valBuf);
+
+  ImVec2 trackPos = ImGui::GetCursorScreenPos();
+  float trackW = std::max(40.0f, availW);
+  float trackH = 18.0f;
+
+  ImGui::InvisibleButton("##sl", ImVec2(trackW, trackH));
+  bool active = ImGui::IsItemActive();
+  bool hovered = ImGui::IsItemHovered();
+  bool changed = false;
+
+  if (active && ImGui::IsMouseDown(0)) {
+    float t = clampf((ImGui::GetIO().MousePos.x - (trackPos.x + 8.0f)) / std::max(trackW - 16.0f, 1.0f));
+    float nv = minV + t * (maxV - minV);
+    if (std::abs(nv - val) > 1e-5f) { val = nv; changed = true; }
+  }
+  if (ImGui::IsItemDeactivatedAfterEdit()) state.commitUndo();
+  if (resetOnRightClick(val, defV, state)) changed = true;
+
+  float t = clampf((val - minV) / std::max(maxV - minV, 1e-5f));
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  ImTextureID stid = (ImTextureID)(intptr_t)tex.sliderTex();
+
+  // Row 0 (y = 0..64): Recessed steel track
+  dl->AddImage(stid, ImVec2(trackPos.x, trackPos.y - 3.0f), ImVec2(trackPos.x + trackW, trackPos.y + trackH + 3.0f),
+    ImVec2(12.0f / 512.0f, 0.0f), ImVec2(500.0f / 512.0f, 64.0f / 256.0f));
+
+  // Row 1 (y = 64..128): Warm amber glowing fill bar (clipped to current value t)
+  float fillW = (trackW - 12.0f) * t + 6.0f;
+  if (t > 0.002f) {
+    dl->AddImage(stid, ImVec2(trackPos.x, trackPos.y - 3.0f), ImVec2(trackPos.x + fillW, trackPos.y + trackH + 3.0f),
+      ImVec2(12.0f / 512.0f, 64.0f / 256.0f), ImVec2((12.0f + 488.0f * t) / 512.0f, 128.0f / 256.0f));
+  }
+
+  // Row 2 (y = 128..192): Thumb knob (col 0 = idle steel, col 1 = hover, col 2 = active amber)
+  int thumbCol = active ? 2 : (hovered ? 1 : 0);
+  float kx = trackPos.x + 8.0f + t * (trackW - 16.0f);
+  float ky = trackPos.y + trackH * 0.5f;
+  float kr = 12.0f;
+  dl->AddImage(stid, ImVec2(kx - kr, ky - kr), ImVec2(kx + kr, ky + kr),
+    ImVec2((thumbCol * 64.0f) / 512.0f, 128.0f / 256.0f),
+    ImVec2(((thumbCol + 1) * 64.0f) / 512.0f, 192.0f / 256.0f));
+
+  ImGui::PopID();
+  (void)pos; (void)h;
+  return changed;
+}
+
+// Sleek full-width studio panel header strip with amber accent bar
+static void panelHeader(const UiContext& ui, const char* title) {
+  ImVec2 p = ImGui::GetCursorScreenPos();
+  float w = ImGui::GetContentRegionAvail().x;
+  float h = ImGui::GetFrameHeight() + 4.0f;
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(26, 30, 41, 255), 4.0f);
+  dl->AddRectFilled(p, ImVec2(p.x + 3.0f, p.y + h), IM_COL32(232, 156, 74, 255), 2.0f);
+  if (ui.fontBold) ImGui::PushFont(ui.fontBold);
+  ImGui::SetCursorScreenPos(ImVec2(p.x + 10.0f, p.y + (h - ImGui::GetTextLineHeight()) * 0.5f));
+  ImGui::TextColored(ImVec4(0.86f, 0.89f, 0.95f, 1.0f), "%s", title);
+  if (ui.fontBold) ImGui::PopFont();
+  ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + h + 6.0f));
+}
+
+// Textured Toggle Switch using sliders_sheet.png Row 2 (cols 4-7)
+static bool rayToggle(const TextureBank& tex, const char* label, bool& v) {
+  if (!tex.sliderTex()) return ImGui::Checkbox(label, &v);
+  ImGui::PushID(label);
+  float availW = ImGui::GetContentRegionAvail().x;
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextDisabled("%s", label);
+  float swW = 42.0f, swH = 21.0f;
+  ImGui::SameLine(std::max(10.0f, availW - swW));
+  ImVec2 p = ImGui::GetCursorScreenPos();
+  bool clicked = ImGui::InvisibleButton("##tg", ImVec2(swW, swH));
+  if (clicked) v = !v;
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  float u0 = v ? (384.0f / 512.0f) : (256.0f / 512.0f);
+  float u1 = v ? 1.0f : (384.0f / 512.0f);
+  dl->AddImage((ImTextureID)(intptr_t)tex.sliderTex(), p, ImVec2(p.x + swW, p.y + swH),
+    ImVec2(u0, 128.0f / 256.0f), ImVec2(u1, 192.0f / 256.0f));
+  ImGui::PopID();
+  return clicked;
+}
+
+// Textured Amber Checkbox using sliders_sheet.png Row 3 (cols 0-1)
+static bool rayCheckbox(const TextureBank& tex, const char* label, bool& v) {
+  if (!tex.sliderTex()) return ImGui::Checkbox(label, &v);
+  ImGui::PushID(label);
+  ImVec2 p = ImGui::GetCursorScreenPos();
+  float sz = 20.0f;
+  bool clicked = ImGui::InvisibleButton("##cb", ImVec2(sz, sz));
+  if (clicked) v = !v;
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  float u0 = v ? (64.0f / 512.0f) : 0.0f;
+  float u1 = v ? (128.0f / 512.0f) : (64.0f / 512.0f);
+  dl->AddImage((ImTextureID)(intptr_t)tex.sliderTex(), p, ImVec2(p.x + sz, p.y + sz),
+    ImVec2(u0, 192.0f / 256.0f), ImVec2(u1, 1.0f));
+  ImGui::SameLine(0, 5);
+  ImGui::AlignTextToFramePadding();
+  ImGui::Text("%s", label);
+  if (ImGui::IsItemClicked(0)) { v = !v; clicked = true; }
+  ImGui::PopID();
+  return clicked;
+}
+
+// Color-coded RGB X/Y/Z axis DragFloat row (Blender / Unreal / Maya style!)
+static bool rayAxisVec3(const char* sectionLabel, Vec3& vec, float speed, float minV, float maxV, float defV, SceneState& state) {
+  bool chg = false;
+  ImGui::PushID(sectionLabel);
+  ImGui::TextDisabled("%s", sectionLabel);
+  static const char* AX_L[3] = {"X", "Y", "Z"};
+  static const ImU32 AX_C[3] = {IM_COL32(215, 72, 72, 255), IM_COL32(66, 185, 102, 255), IM_COL32(72, 128, 232, 255)};
+  float w = ImGui::GetContentRegionAvail().x;
+  float fh = ImGui::GetFrameHeight();
+  for (int a = 0; a < 3; a++) {
+    ImGui::PushID(a);
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p, ImVec2(p.x + 20.0f, p.y + fh), AX_C[a], 4.0f, ImDrawFlags_RoundCornersLeft);
+    ImVec2 ts = ImGui::CalcTextSize(AX_L[a]);
+    dl->AddText(ImVec2(p.x + (20.0f - ts.x) * 0.5f, p.y + (fh - ts.y) * 0.5f), IM_COL32(255,255,255,255), AX_L[a]);
+    ImGui::SetCursorScreenPos(ImVec2(p.x + 21.0f, p.y));
+    ImGui::SetNextItemWidth(std::max(40.0f, w - 21.0f));
+    chg |= ImGui::DragFloat("##v", &vec[a], speed, minV, maxV, "%.2f");
+    if (resetOnRightClick(vec[a], defV, state)) chg = true;
+    ImGui::PopID();
+  }
+  ImGui::PopID();
+  return chg;
+}
+
+static void focusCameraOnShape(SceneState& state, const Shape* s) {
+  if (!s) return;
+  state.cam.target = s->pos;
+  state.cam.dist = clampf(std::max({s->size.x, s->size.y, s->size.z, 0.35f}) * 4.2f, 1.8f, 12.0f);
+  state.renderDirty = true;
+}
+
+static void drawShapeContextItems(SceneState& state, TextureBank& texBank, int idx) {
+  if (idx < 0 || idx >= (int)state.ops.size()) return;
+  Shape* o = &state.ops[idx];
+  state.selId = o->id;
+
+  if (ImGui::BeginMenu("CSG Operation")) {
+    for (int op = 0; op < 4; op++) {
+      if (ImGui::MenuItem(CSG_NAMES[op], nullptr, o->op == op)) {
+        o->op = op; state.commitUndo(); state.sceneDirty = state.renderDirty = true;
+      }
+    }
+    ImGui::EndMenu();
+  }
+  if (ImGui::MenuItem("Duplicate", "Ctrl+D")) {
+    Shape cp = *o; cp.id = state.allocId(); cp.name += " Copy"; cp.pos.x += 0.2f;
+    state.ops.insert(state.ops.begin() + idx + 1, cp);
+    state.selId = cp.id; state.commitUndo(); state.sceneDirty = state.renderDirty = true;
+    return;
+  }
+  if (ImGui::MenuItem("Focus Camera", "F")) focusCameraOnShape(state, o);
+  ImGui::Separator();
+
+  if (ImGui::MenuItem("Copy Transform")) {
+    state.clipboard = {true, o->pos, o->rot, o->size, o->rnd};
+    state.statusMsg = "Copied transform.";
+  }
+  if (ImGui::MenuItem("Paste Transform", nullptr, false, state.clipboard.valid)) {
+    o->pos = state.clipboard.pos; o->rot = state.clipboard.rot; o->size = state.clipboard.size; o->rnd = state.clipboard.rnd;
+    state.commitUndo(); state.sceneDirty = state.renderDirty = true;
+  }
+  if (o->type != SHAPE_GROUP) {
+    if (ImGui::MenuItem("Copy Material")) {
+      state.matClipboard = {true, o->col, o->roughness, o->metallic, o->clearcoat, o->sss, o->transmission, o->ior, o->emission, o->emissiveCol};
+      state.statusMsg = "Copied material.";
+    }
+    if (ImGui::MenuItem("Paste Material", nullptr, false, state.matClipboard.valid)) {
+      const auto& m = state.matClipboard;
+      o->col = m.col; o->roughness = m.roughness; o->metallic = m.metallic; o->clearcoat = m.clearcoat;
+      o->sss = m.sss; o->transmission = m.transmission; o->ior = m.ior; o->emission = m.emission; o->emissiveCol = m.emissiveCol;
+      state.commitUndo(); state.sceneDirty = state.renderDirty = true;
+    }
+    if (ImGui::MenuItem("Apply Graphic / Texture...")) applyDecalToSelected(state, texBank, o);
+  }
+  ImGui::Separator();
+
+  if (ImGui::MenuItem("Toggle Mirror X", nullptr, o->mirror[0])) {
+    o->mirror[0] = !o->mirror[0]; state.commitUndo(); state.sceneDirty = state.renderDirty = true;
+  }
+  if (ImGui::BeginMenu("Flip / Align")) {
+    if (ImGui::MenuItem("Flip X")) { o->pos.x = -o->pos.x; o->rot.y = -o->rot.y; o->rot.z = -o->rot.z; state.commitUndo(); state.sceneDirty = state.renderDirty = true; }
+    if (ImGui::MenuItem("Flip Y")) { o->pos.y = -o->pos.y; state.commitUndo(); state.sceneDirty = state.renderDirty = true; }
+    if (ImGui::MenuItem("Flip Z")) { o->pos.z = -o->pos.z; state.commitUndo(); state.sceneDirty = state.renderDirty = true; }
+    ImGui::Separator();
+    if (ImGui::MenuItem("Align Rotation (90 deg)")) {
+      o->rot.x = std::round(o->rot.x / 90.0f) * 90.0f;
+      o->rot.y = std::round(o->rot.y / 90.0f) * 90.0f;
+      o->rot.z = std::round(o->rot.z / 90.0f) * 90.0f;
+      state.commitUndo(); state.sceneDirty = state.renderDirty = true;
+    }
+    if (ImGui::MenuItem("Zero Origin")) { o->pos = {0,0,0}; state.commitUndo(); state.sceneDirty = state.renderDirty = true; }
+    ImGui::EndMenu();
+  }
+  if (ImGui::BeginMenu("Assign to Group")) {
+    if (ImGui::MenuItem("None (Root)", nullptr, o->parentId < 0)) {
+      o->parentId = -1; state.commitUndo(); state.sceneDirty = state.renderDirty = true;
+    }
+    for (auto& g : state.ops) {
+      if (g.type == SHAPE_GROUP && g.id != o->id) {
+        if (ImGui::MenuItem(g.name.c_str(), nullptr, o->parentId == g.id)) {
+          o->parentId = g.id; state.commitUndo(); state.sceneDirty = state.renderDirty = true;
+        }
+      }
+    }
+    ImGui::EndMenu();
+  }
+  ImGui::Separator();
+
+  if (ImGui::MenuItem("Move Up", nullptr, false, idx > 0)) {
+    std::swap(state.ops[idx], state.ops[idx - 1]); state.commitUndo(); state.sceneDirty = state.renderDirty = true;
+    return;
+  }
+  if (ImGui::MenuItem("Move Down", nullptr, false, idx + 1 < (int)state.ops.size())) {
+    std::swap(state.ops[idx], state.ops[idx + 1]); state.commitUndo(); state.sceneDirty = state.renderDirty = true;
+    return;
+  }
+  if (ImGui::MenuItem(o->vis ? "Hide" : "Show")) { o->vis = !o->vis; state.commitUndo(); state.sceneDirty = state.renderDirty = true; }
+  if (ImGui::MenuItem(o->locked ? "Unlock" : "Lock")) { o->locked = !o->locked; }
+  if (ImGui::MenuItem("Delete", "Del")) {
+    state.ops.erase(state.ops.begin() + idx);
+    state.selId = state.ops.empty() ? -1 : state.ops[std::min(idx, (int)state.ops.size() - 1)].id;
+    state.commitUndo(); state.sceneDirty = state.renderDirty = true;
+  }
+}
+
+static void runConsoleCommand(SceneState& state, const std::string& cmdLine) {
+  std::istringstream iss(cmdLine);
+  std::string cmd;
+  iss >> cmd;
+  if (cmd == "clear") { state.ops.clear(); state.selId = -1; state.commitUndo(); state.sceneDirty = state.renderDirty = true; state.statusMsg = "Scene cleared."; }
+  else if (cmd == "model") { state.G.modelMode = true; state.renderDirty = true; }
+  else if (cmd == "render") { state.G.modelMode = false; state.renderDirty = true; }
+  else if (cmd == "res") { float r = 0.75f; if (iss >> r) { state.G.renderScale = clampf(r, 0.25f, 1.0f); state.renderDirty = true; state.statusMsg = "Resolution updated."; } }
+  else if (cmd == "bounces") { int b = 4; if (iss >> b) { state.G.bounces = std::clamp(b, 1, 8); state.renderDirty = true; } }
+  else if (cmd == "preset") {
+    std::string p; iss >> p;
+    if (p == "tokamak") state.loadPresetTokamak();
+    else if (p == "bug") state.loadPresetBug();
+    else if (p == "cube") state.loadPresetCube();
+    else if (p == "glass") state.loadPresetGlass();
+    else if (p == "arch") state.loadPresetArch();
+    else state.statusMsg = "Presets: tokamak | bug | cube | glass | arch";
+  }
+  else if (cmd == "export") {
+    std::string fmt; iss >> fmt;
+    if (fmt == "obj") doExportMesh(state, 0);
+    else if (fmt == "stl") doExportMesh(state, 1);
+    else doExportMesh(state, 2);
+  }
+  else state.statusMsg = "Commands: preset <tokamak|bug|cube|glass|arch>, res <0.25-1>, bounces <1-8>, model, render, clear, export <glb|obj|stl>";
+}
+
+static void drawGizmosAndViewCube(UiContext& ui, SceneState& state, int winW, int winH, float panelOffX, float vpRightX, float vpBottomY) {
+  ImDrawList* dl = ImGui::GetBackgroundDrawList();
+  ImGuiIO& io = ImGui::GetIO();
+
+  // ---- Wireframe 3D ViewCube (bottom-right of center viewport, just like MagicaCSG!) ----
+  {
+    const float cx = vpRightX - 52.0f, cy = vpBottomY - 52.0f, sc = 22.0f;
+    static const Vec3 VERTS[8] = {
+      {-1,-1, 1},{ 1,-1, 1},{ 1, 1, 1},{-1, 1, 1},
+      {-1,-1,-1},{ 1,-1,-1},{ 1, 1,-1},{-1, 1,-1}
+    };
+    struct Face { const char* lbl; int idx[4]; Vec3 n; float yaw, pitch; ImU32 col; };
+    static const Face FACES[6] = {
+      {"F", {0,1,2,3}, { 0, 0, 1}, 0.0f,         0.02f,  IM_COL32(44,54,74,210)},
+      {"B", {5,4,7,6}, { 0, 0,-1}, 3.14159f,     0.02f,  IM_COL32(36,44,60,210)},
+      {"R", {1,5,6,2}, { 1, 0, 0}, 1.570796f,    0.02f,  IM_COL32(62,44,48,210)},
+      {"L", {4,0,3,7}, {-1, 0, 0},-1.570796f,    0.02f,  IM_COL32(52,38,42,210)},
+      {"T", {3,2,6,7}, { 0, 1, 0}, 0.0f,         1.48f,  IM_COL32(40,60,50,210)},
+      {"D", {4,5,1,0}, { 0,-1, 0}, 0.0f,        -1.48f,  IM_COL32(32,48,40,210)},
+    };
+    CamBasis C = getCameraBasis(state.cam);
+    ImVec2 pv[8];
+    for (int i = 0; i < 8; i++) pv[i] = ImVec2(cx + vDot(VERTS[i], C.rt) * sc, cy - vDot(VERTS[i], C.u) * sc);
+    int order[6] = {0,1,2,3,4,5};
+    float facing[6];
+    for (int i = 0; i < 6; i++) facing[i] = -vDot(FACES[i].n, C.fw);
+    std::sort(order, order + 6, [&](int a, int b) { return facing[a] < facing[b]; });
+
+    for (int k = 0; k < 6; k++) {
+      int fi = order[k];
+      if (facing[fi] <= 0.02f) continue;
+      const Face& f = FACES[fi];
+      ImVec2 q[4] = {pv[f.idx[0]], pv[f.idx[1]], pv[f.idx[2]], pv[f.idx[3]]};
+      ImVec2 mid((q[0].x+q[1].x+q[2].x+q[3].x)*0.25f, (q[0].y+q[1].y+q[2].y+q[3].y)*0.25f);
+      bool hov = std::hypot(io.MousePos.x - mid.x, io.MousePos.y - mid.y) < 15.0f;
+      dl->AddConvexPolyFilled(q, 4, hov ? IM_COL32(230,154,74,230) : f.col);
+      dl->AddPolyline(q, 4, IM_COL32(130,145,170,255), ImDrawFlags_Closed, 1.3f);
+      ImVec2 ts = ImGui::CalcTextSize(f.lbl);
+      dl->AddText(ImVec2(mid.x - ts.x * 0.5f, mid.y - ts.y * 0.5f), IM_COL32(240,242,248,255), f.lbl);
+      if (hov && ImGui::IsMouseClicked(0) && !io.WantCaptureMouse) {
+        state.cam.yaw = f.yaw; state.cam.pitch = f.pitch; state.renderDirty = true;
+      }
+    }
+    // RGB axis corner triad on ViewCube (like MagicaCSG!)
+    ImVec2 orig = pv[4];
+    dl->AddLine(orig, pv[5], IM_COL32(240, 82, 82, 255), 2.2f);
+    dl->AddLine(orig, pv[7], IM_COL32(78, 210, 112, 255), 2.2f);
+    dl->AddLine(orig, pv[0], IM_COL32(84, 142, 255, 255), 2.2f);
+  }
+
+  // ---- 3D Transform Gizmos + Curve Control Points ----
+  Shape* o = state.selected();
+  if (!state.G.showGizmos || !o || !o->vis || o->locked) return;
+
+  Vec3 wp = o->pos;
+  if (o->parentId >= 0) {
+    for (auto& p : state.ops) if (p.id == o->parentId) { wp = p.pos + o->pos; break; }
+  }
+
+  float cx, cy;
+  if (!projectPoint(wp, (float)winW, (float)winH, panelOffX, state.cam, state.G.fov, state.G.ortho, cx, cy)) return;
+
+  static const ImU32 AX_COL[3] = {IM_COL32(255,95,95,255), IM_COL32(79,209,117,255), IM_COL32(90,148,255,255)};
+  static const Vec3 W3[3] = {{1,0,0}, {0,1,0}, {0,0,1}};
+  float L = state.cam.dist * 0.16f;
+  Mat3 R = rotM(o->rot);
+  Mat3 invR = m3Transpose(R);
+
+  ImVec2 cpScr[8];
+  bool cpVis[8] = {false,false,false,false,false,false,false,false};
+  int cpCount = (o->type == SHAPE_CURVE) ? std::clamp(o->curveCount, 3, 8) : 0;
+  if (cpCount > 0) {
+    for (int i = 0; i < cpCount; i++) {
+      Vec3 lp = o->cp[i]; if (o->curve2D) lp.z = 0.0f;
+      Vec3 wcp = wp + m3MulVec(invR, lp);
+      cpVis[i] = projectPoint(wcp, (float)winW, (float)winH, panelOffX, state.cam, state.G.fov, state.G.ortho, cpScr[i].x, cpScr[i].y);
+    }
+    for (int i = 0; i < cpCount - 1; i++)
+      if (cpVis[i] && cpVis[i+1]) dl->AddLine(cpScr[i], cpScr[i+1], IM_COL32(240,162,74,195), 2.0f);
+  }
+
+  Vec3 axBasis[3] = {
+    state.localSpace ? Vec3{invR.m[0], invR.m[1], invR.m[2]} : W3[0],
+    state.localSpace ? Vec3{invR.m[3], invR.m[4], invR.m[5]} : W3[1],
+    state.localSpace ? Vec3{invR.m[6], invR.m[7], invR.m[8]} : W3[2]
+  };
+
+  ImVec2 tips[3];
+  bool tipVis[3] = {false, false, false};
+  ImVec2 planePts[3][4];
+  ImVec2 planeCenter[3];
+  bool planeVis[3] = {false, false, false};
+  std::vector<ImVec2> rings[3];
+  const ImU32 HOV_COL = IM_COL32(255, 224, 102, 255);
+
+  // Planar move handles (YZ=0, XZ=1, XY=2) in Move mode
+  if (state.gizmoMode == 0) {
+    float plA = L * 0.24f, plB = L * 0.50f;
+    for (int pIdx = 0; pIdx < 3; pIdx++) {
+      int uI = (pIdx + 1) % 3, vI = (pIdx + 2) % 3;
+      Vec3 c0 = wp + axBasis[uI] * plA + axBasis[vI] * plA;
+      Vec3 c1 = wp + axBasis[uI] * plB + axBasis[vI] * plA;
+      Vec3 c2 = wp + axBasis[uI] * plB + axBasis[vI] * plB;
+      Vec3 c3 = wp + axBasis[uI] * plA + axBasis[vI] * plB;
+      bool ok = projectPoint(c0, (float)winW, (float)winH, panelOffX, state.cam, state.G.fov, state.G.ortho, planePts[pIdx][0].x, planePts[pIdx][0].y)
+             && projectPoint(c1, (float)winW, (float)winH, panelOffX, state.cam, state.G.fov, state.G.ortho, planePts[pIdx][1].x, planePts[pIdx][1].y)
+             && projectPoint(c2, (float)winW, (float)winH, panelOffX, state.cam, state.G.fov, state.G.ortho, planePts[pIdx][2].x, planePts[pIdx][2].y)
+             && projectPoint(c3, (float)winW, (float)winH, panelOffX, state.cam, state.G.fov, state.G.ortho, planePts[pIdx][3].x, planePts[pIdx][3].y);
+      planeVis[pIdx] = ok;
+      if (ok) {
+        planeCenter[pIdx] = ImVec2((planePts[pIdx][0].x + planePts[pIdx][2].x) * 0.5f, (planePts[pIdx][0].y + planePts[pIdx][2].y) * 0.5f);
+        bool hov = (!io.WantCaptureMouse && std::hypot(io.MousePos.x - planeCenter[pIdx].x, io.MousePos.y - planeCenter[pIdx].y) < 12.0f)
+                || (ui.gizmoDragging && ui.gizmoActiveKind == 7 && ui.gizmoAxis == pIdx);
+        ImU32 fillC = (pIdx == 0) ? IM_COL32(255,95,95, hov ? 165 : 75)
+                    : (pIdx == 1) ? IM_COL32(79,209,117, hov ? 165 : 75)
+                                  : IM_COL32(90,148,255, hov ? 165 : 75);
+        dl->AddConvexPolyFilled(planePts[pIdx], 4, fillC);
+        dl->AddPolyline(planePts[pIdx], 4, hov ? HOV_COL : AX_COL[pIdx], ImDrawFlags_Closed, hov ? 2.2f : 1.3f);
+      }
+    }
+  }
+
+  for (int a = 0; a < 3; a++) {
+    Vec3 targetPt = (state.gizmoMode == 0)
+      ? (wp + axBasis[a] * L)
+      : (wp + Vec3{invR.m[a*3], invR.m[a*3+1], invR.m[a*3+2]} * std::max(o->size[a], 0.2f));
+    if (state.gizmoMode == 0 || state.gizmoMode == 1) {
+      tipVis[a] = projectPoint(targetPt, (float)winW, (float)winH, panelOffX, state.cam, state.G.fov, state.G.ortho, tips[a].x, tips[a].y);
+      if (tipVis[a]) {
+        bool hov = (!io.WantCaptureMouse && std::hypot(io.MousePos.x - tips[a].x, io.MousePos.y - tips[a].y) < 14.0f)
+                || (ui.gizmoDragging && (ui.gizmoActiveKind == 1 || ui.gizmoActiveKind == 3) && ui.gizmoAxis == a);
+        ImU32 col = hov ? HOV_COL : AX_COL[a];
+        dl->AddLine(ImVec2(cx, cy), tips[a], col, hov ? 4.0f : 3.0f);
+        if (state.gizmoMode == 0) {
+          // Crisp directional arrowhead
+          float dx = tips[a].x - cx, dy = tips[a].y - cy;
+          float dl2 = std::max(std::hypot(dx, dy), 1.0f);
+          float ux = dx / dl2, uy = dy / dl2;
+          ImVec2 tip(tips[a].x + ux * 6.0f, tips[a].y + uy * 6.0f);
+          ImVec2 bl(tips[a].x - ux * 7.0f - uy * 5.5f, tips[a].y - uy * 7.0f + ux * 5.5f);
+          ImVec2 br(tips[a].x - ux * 7.0f + uy * 5.5f, tips[a].y - uy * 7.0f - ux * 5.5f);
+          dl->AddTriangleFilled(tip, bl, br, col);
+        } else {
+          float hs = hov ? 7.5f : 6.0f;
+          dl->AddRectFilled(ImVec2(tips[a].x - hs, tips[a].y - hs), ImVec2(tips[a].x + hs, tips[a].y + hs), col, 2.0f);
+        }
+      }
+    } else if (state.gizmoMode == 2) {
+      Vec3 uAx = axBasis[(a + 1) % 3], vAx = axBasis[(a + 2) % 3];
+      bool ok = true;
+      for (int i = 0; i <= 48; i++) {
+        float t = (i / 48.0f) * 6.2831853f;
+        Vec3 pt = wp + uAx * (std::cos(t) * L * 0.9f) + vAx * (std::sin(t) * L * 0.9f);
+        ImVec2 sp;
+        if (!projectPoint(pt, (float)winW, (float)winH, panelOffX, state.cam, state.G.fov, state.G.ortho, sp.x, sp.y)) { ok = false; break; }
+        rings[a].push_back(sp);
+      }
+      if (ok && rings[a].size() > 2) {
+        bool hov = (ui.gizmoDragging && ui.gizmoActiveKind == 5 && ui.gizmoAxis == a);
+        dl->AddPolyline(rings[a].data(), (int)rings[a].size(), hov ? HOV_COL : AX_COL[a], 0, hov ? 4.2f : 3.0f);
+      }
+    }
+  }
+
+  // Uniform Scale outer ring in Scale mode
+  if (state.gizmoMode == 1) {
+    float dRing = std::abs(std::hypot(io.MousePos.x - cx, io.MousePos.y - cy) - 28.0f);
+    bool hovU = (!io.WantCaptureMouse && dRing < 8.0f) || (ui.gizmoDragging && ui.gizmoActiveKind == 8);
+    dl->AddCircle(ImVec2(cx, cy), 28.0f, hovU ? HOV_COL : IM_COL32(235, 240, 250, 195), 36, hovU ? 3.2f : 2.0f);
+  }
+
+  if (state.gizmoMode == 3) {
+    dl->AddCircle(ImVec2(cx, cy), 14.0f, IM_COL32(90,212,255,230), 0, 2.5f);
+    dl->AddCircleFilled(ImVec2(cx, cy), 8.0f, IM_COL32(90,212,255,220));
+  } else if (state.gizmoMode != 2) {
+    dl->AddCircleFilled(ImVec2(cx, cy), 7.5f, IM_COL32(240,162,74,235));
+    dl->AddCircle(ImVec2(cx, cy), 7.5f, IM_COL32(18,21,28,255), 0, 2.0f);
+  }
+
+  // Direct On-Canvas Parameter Handles: Round/Bevel ("R") & Smooth Blend ("K")
+  ImVec2 rndHandle(cx + 42.0f, cy - 38.0f);
+  ImVec2 kHandle(cx - 42.0f, cy - 38.0f);
+  bool showParamHandles = (o->type != SHAPE_GROUP && state.gizmoMode != 3);
+  if (showParamHandles) {
+    auto drawDiamond = [&](ImVec2 p, const char* lbl, ImU32 fill, bool hov) {
+      float r = hov ? 10.5f : 8.5f;
+      ImVec2 q[4] = {{p.x, p.y - r}, {p.x + r, p.y}, {p.x, p.y + r}, {p.x - r, p.y}};
+      dl->AddConvexPolyFilled(q, 4, hov ? HOV_COL : fill);
+      dl->AddPolyline(q, 4, IM_COL32(16, 19, 26, 255), ImDrawFlags_Closed, 1.8f);
+      ImVec2 ts = ImGui::CalcTextSize(lbl);
+      dl->AddText(ImVec2(p.x - ts.x * 0.5f, p.y - ts.y * 0.5f), IM_COL32(14, 16, 22, 255), lbl);
+    };
+    bool hovR = (!io.WantCaptureMouse && std::hypot(io.MousePos.x - rndHandle.x, io.MousePos.y - rndHandle.y) < 12.0f)
+             || (ui.gizmoDragging && ui.gizmoActiveKind == 9);
+    bool hovK = (!io.WantCaptureMouse && std::hypot(io.MousePos.x - kHandle.x, io.MousePos.y - kHandle.y) < 12.0f)
+             || (ui.gizmoDragging && ui.gizmoActiveKind == 10);
+    drawDiamond(rndHandle, "R", IM_COL32(192, 132, 252, 240), hovR);
+    drawDiamond(kHandle, "K", IM_COL32(245, 178, 72, 240), hovK);
+    if (hovR && !ui.gizmoDragging) ImGui::SetTooltip("Drag left/right to adjust Round / Bevel (%.2f)", o->rnd);
+    if (hovK && !ui.gizmoDragging) ImGui::SetTooltip("Drag left/right to adjust Smooth Blend k (%.2f)", o->k);
+  }
+
+  // Draw numbered curve control handles ON TOP of gizmo so every point is visible & easy to grab
+  if (cpCount > 0) {
+    for (int i = 0; i < cpCount; i++) {
+      if (!cpVis[i]) continue;
+      bool isEnd = (i == 0 || i == cpCount - 1);
+      bool isDrag = (ui.gizmoDragging && ui.gizmoActiveKind == 4 && ui.gizmoAxis == i);
+      float rad = isDrag ? 10.5f : 8.5f;
+      ImU32 fill = isDrag ? IM_COL32(255, 225, 95, 255) : (isEnd ? IM_COL32(240, 162, 74, 255) : IM_COL32(82, 212, 255, 255));
+      dl->AddCircleFilled(cpScr[i], rad, fill);
+      dl->AddCircle(cpScr[i], rad, IM_COL32(16, 19, 26, 255), 0, 2.0f);
+      char nb[8]; std::snprintf(nb, sizeof(nb), "%d", i + 1);
+      ImVec2 ts = ImGui::CalcTextSize(nb);
+      dl->AddText(ImVec2(cpScr[i].x - ts.x * 0.5f, cpScr[i].y - ts.y * 0.5f), IM_COL32(14, 16, 22, 255), nb);
+    }
+  }
+
+  if (!ui.gizmoDragging && ImGui::IsMouseClicked(0) && !io.WantCaptureMouse) {
+    Vec3 ro, rd;
+    rayAtPixel(io.MousePos.x, io.MousePos.y, (float)winW, (float)winH, panelOffX, state.cam, state.G.fov, state.G.ortho, ro, rd);
+    CamBasis C = getCameraBasis(state.cam);
+
+    if (cpCount > 0) {
+      for (int i = 0; i < cpCount; i++) {
+        if (cpVis[i] && std::hypot(io.MousePos.x - cpScr[i].x, io.MousePos.y - cpScr[i].y) < 14.0f) {
+          Vec3 cp = o->cp[i];
+          if (o->curve2D) cp.z = 0.0f;
+          Vec3 wcp = wp + m3MulVec(invR, cp);
+          if (rayPlaneHit(ro, rd, wcp, C.fw, ui.dragPlaneHit0)) {
+            ui.gizmoDragging = true; ui.gizmoActiveKind = 4; ui.gizmoAxis = i;
+            ui.dragStartCp = cp; ui.dragWorldP0 = wcp; ui.dragR0 = R; ui.dragInvR0 = invR;
+          }
+          break;
+        }
+      }
+    }
+    if (!ui.gizmoDragging && showParamHandles && std::hypot(io.MousePos.x - rndHandle.x, io.MousePos.y - rndHandle.y) < 12.0f) {
+      ui.gizmoDragging = true; ui.gizmoActiveKind = 9;
+      ui.dragStartVal = o->rnd; ui.dragStartMouseX = io.MousePos.x; ui.dragStartMouseY = io.MousePos.y;
+    }
+    if (!ui.gizmoDragging && showParamHandles && std::hypot(io.MousePos.x - kHandle.x, io.MousePos.y - kHandle.y) < 12.0f) {
+      ui.gizmoDragging = true; ui.gizmoActiveKind = 10;
+      ui.dragStartVal = o->k; ui.dragStartMouseX = io.MousePos.x; ui.dragStartMouseY = io.MousePos.y;
+    }
+    if (!ui.gizmoDragging && state.gizmoMode == 0) {
+      for (int pIdx = 0; pIdx < 3; pIdx++) {
+        if (planeVis[pIdx] && std::hypot(io.MousePos.x - planeCenter[pIdx].x, io.MousePos.y - planeCenter[pIdx].y) < 12.0f) {
+          if (rayPlaneHit(ro, rd, wp, axBasis[pIdx], ui.dragPlaneHit0)) {
+            ui.gizmoDragging = true; ui.gizmoActiveKind = 7; ui.gizmoAxis = pIdx;
+            ui.dragPlaneNormal = axBasis[pIdx];
+            ui.dragStartPos = o->pos; ui.dragStartSize = o->size; ui.dragStartRot = o->rot; ui.dragWorldP0 = wp;
+            if (io.KeyShift && state.arrayDupCount > 1) spawnArrayDupsIfNeeded(ui, state, o);
+          }
+          break;
+        }
+      }
+    }
+    if (!ui.gizmoDragging && state.gizmoMode == 1 && std::abs(std::hypot(io.MousePos.x - cx, io.MousePos.y - cy) - 28.0f) < 8.0f) {
+      ui.gizmoDragging = true; ui.gizmoActiveKind = 8;
+      ui.dragStartSize = o->size; ui.dragStartPos = o->pos; ui.dragStartRot = o->rot;
+      ui.dragStartMouseX = io.MousePos.x; ui.dragStartMouseY = io.MousePos.y;
+      if (io.KeyShift && state.arrayDupCount > 1) spawnArrayDupsIfNeeded(ui, state, o);
+    }
+    if (!ui.gizmoDragging && state.gizmoMode == 3 && std::hypot(io.MousePos.x - cx, io.MousePos.y - cy) < 18.0f) {
+      ui.gizmoDragging = true; ui.gizmoActiveKind = 6;
+      ui.dragStartPos = o->pos; ui.dragStartSize = o->size; ui.dragStartRot = o->rot;
+      if (io.KeyShift && state.arrayDupCount > 1) spawnArrayDupsIfNeeded(ui, state, o);
+    }
+    if (!ui.gizmoDragging && (state.gizmoMode == 0 || state.gizmoMode == 1)) {
+      for (int a = 0; a < 3; a++) {
+        if (tipVis[a] && std::hypot(io.MousePos.x - tips[a].x, io.MousePos.y - tips[a].y) < 13.0f) {
+          Vec3 ax = (state.gizmoMode == 0) ? axBasis[a] : Vec3{invR.m[a*3], invR.m[a*3+1], invR.m[a*3+2]};
+          if (axisParam(wp, ax, ro, rd, ui.dragT0)) {
+            ui.gizmoDragging = true; ui.gizmoActiveKind = (state.gizmoMode == 0) ? 1 : 3; ui.gizmoAxis = a;
+            ui.dragAxisVec = ax; ui.dragStartPos = o->pos; ui.dragStartSize = o->size; ui.dragStartRot = o->rot;
+            ui.dragWorldP0 = wp; ui.dragR0 = R;
+            if (io.KeyShift && state.arrayDupCount > 1) spawnArrayDupsIfNeeded(ui, state, o);
+          }
+          break;
+        }
+      }
+    }
+    if (!ui.gizmoDragging && state.gizmoMode == 2) {
+      int bestA = -1; float bestD = 12.0f;
+      for (int a = 0; a < 3; a++)
+        for (const auto& pt : rings[a]) { float d = std::hypot(io.MousePos.x - pt.x, io.MousePos.y - pt.y); if (d < bestD) { bestD = d; bestA = a; } }
+      if (bestA >= 0) {
+        Vec3 h;
+        if (rayPlaneHit(ro, rd, wp, axBasis[bestA], h)) {
+          Vec3 uAx = axBasis[(bestA + 1) % 3], vAx = axBasis[(bestA + 2) % 3];
+          Vec3 rel = h - wp;
+          ui.gizmoDragging = true; ui.gizmoActiveKind = 5; ui.gizmoAxis = bestA; ui.dragAxisVec = axBasis[bestA];
+          ui.dragAng0 = std::atan2(vDot(rel, vAx), vDot(rel, uAx));
+          ui.dragStartPos = o->pos; ui.dragStartSize = o->size; ui.dragStartRot = o->rot;
+          ui.dragR0 = R; ui.dragWorldP0 = wp;
+          if (io.KeyShift && state.arrayDupCount > 1) spawnArrayDupsIfNeeded(ui, state, o);
+        }
+      }
+    }
+    if (!ui.gizmoDragging && state.gizmoMode == 0 && std::hypot(io.MousePos.x - cx, io.MousePos.y - cy) < 12.0f) {
+      if (rayPlaneHit(ro, rd, wp, C.fw, ui.dragPlaneHit0)) {
+        ui.gizmoDragging = true; ui.gizmoActiveKind = 2;
+        ui.dragStartPos = o->pos; ui.dragStartSize = o->size; ui.dragStartRot = o->rot; ui.dragWorldP0 = wp;
+        if (io.KeyShift && state.arrayDupCount > 1) spawnArrayDupsIfNeeded(ui, state, o);
+      }
+    }
+  }
+
+  if (ui.gizmoDragging) {
+    o = state.selected();
+    if (o && ImGui::IsMouseDown(0)) {
+      Vec3 ro, rd;
+      rayAtPixel(io.MousePos.x, io.MousePos.y, (float)winW, (float)winH, panelOffX, state.cam, state.G.fov, state.G.ortho, ro, rd);
+      CamBasis C = getCameraBasis(state.cam);
+      bool snap = io.KeyShift && ui.dupIds.empty();
+      auto snapV = [&](float v) { return snap ? std::round(v / state.G.snapStep) * state.G.snapStep : v; };
+
+      if (ui.gizmoActiveKind == 1) {
+        float t1;
+        if (axisParam(ui.dragWorldP0, ui.dragAxisVec, ro, rd, t1)) {
+          Vec3 np = ui.dragStartPos + ui.dragAxisVec * (t1 - ui.dragT0);
+          o->pos = {snapV(np.x), snapV(np.y), snapV(np.z)};
+          updateArrayDups(ui, state, o); state.sceneDirty = state.renderDirty = true;
+        }
+      } else if (ui.gizmoActiveKind == 2) {
+        Vec3 h;
+        if (rayPlaneHit(ro, rd, ui.dragWorldP0, C.fw, h)) {
+          Vec3 np = ui.dragStartPos + (h - ui.dragPlaneHit0);
+          o->pos = {snapV(np.x), snapV(np.y), snapV(np.z)};
+          updateArrayDups(ui, state, o); state.sceneDirty = state.renderDirty = true;
+        }
+      } else if (ui.gizmoActiveKind == 3) {
+        float t1;
+        if (axisParam(ui.dragWorldP0, ui.dragAxisVec, ro, rd, t1)) {
+          if (state.scaleDistMode) o->pos = ui.dragStartPos * clampf(1.0f + (t1 - ui.dragT0), 0.1f, 4.0f);
+          else o->size[ui.gizmoAxis] = clampf(snapV(ui.dragStartSize[ui.gizmoAxis] + (t1 - ui.dragT0)), 0.02f, 4.0f);
+          updateArrayDups(ui, state, o); state.sceneDirty = state.renderDirty = true;
+        }
+      } else if (ui.gizmoActiveKind == 4) {
+        Vec3 h;
+        if (rayPlaneHit(ro, rd, ui.dragWorldP0, C.fw, h)) {
+          Vec3 ld = m3MulVec(ui.dragR0, h - ui.dragPlaneHit0);
+          Vec3 np = ui.dragStartCp + ld;
+          np = {snapV(np.x), snapV(np.y), o->curve2D ? 0.0f : snapV(np.z)};
+          if (ui.gizmoAxis >= 0 && ui.gizmoAxis < 8) o->cp[ui.gizmoAxis] = np;
+          state.sceneDirty = state.renderDirty = true;
+        }
+      } else if (ui.gizmoActiveKind == 5) {
+        Vec3 h;
+        if (rayPlaneHit(ro, rd, ui.dragWorldP0, ui.dragAxisVec, h)) {
+          Vec3 uAx = axBasis[(ui.gizmoAxis + 1) % 3], vAx = axBasis[(ui.gizmoAxis + 2) % 3];
+          Vec3 rel = h - ui.dragWorldP0;
+          float da = std::atan2(vDot(rel, vAx), vDot(rel, uAx)) - ui.dragAng0;
+          da = std::atan2(std::sin(da), std::cos(da));
+          if (snap) { float radS = state.G.snapAngle * 3.14159265f / 180.0f; da = std::round(da / radS) * radS; }
+          o->rot = matToEuler(m3Mul(axRot(ui.gizmoAxis, da), ui.dragR0));
+          updateArrayDups(ui, state, o); state.sceneDirty = state.renderDirty = true;
+        }
+      } else if (ui.gizmoActiveKind == 6) {
+        PickResult pk = pickRayCpu(state.ops, ro, rd, o->id, false);
+        if (pk.hit) { o->pos = pk.point; updateArrayDups(ui, state, o); state.sceneDirty = state.renderDirty = true; }
+        else { Vec3 fh; if (rayPlaneHit(ro, rd, {0, -1.0f, 0}, {0, 1, 0}, fh)) { o->pos = fh; updateArrayDups(ui, state, o); state.sceneDirty = state.renderDirty = true; } }
+        char hb[64]; std::snprintf(hb, sizeof(hb), "Surface: %.2f, %.2f, %.2f", o->pos.x, o->pos.y, o->pos.z); ui.gizmoHudText = hb;
+      } else if (ui.gizmoActiveKind == 7) {
+        Vec3 h;
+        if (rayPlaneHit(ro, rd, ui.dragWorldP0, ui.dragPlaneNormal, h)) {
+          Vec3 np = ui.dragStartPos + (h - ui.dragPlaneHit0);
+          o->pos = {snapV(np.x), snapV(np.y), snapV(np.z)};
+          updateArrayDups(ui, state, o); state.sceneDirty = state.renderDirty = true;
+          static const char* PL_N[3] = {"YZ", "XZ", "XY"};
+          char hb[64]; std::snprintf(hb, sizeof(hb), "Plane %s: %.2f, %.2f, %.2f", PL_N[ui.gizmoAxis], o->pos.x, o->pos.y, o->pos.z);
+          ui.gizmoHudText = hb;
+        }
+      } else if (ui.gizmoActiveKind == 8) {
+        float fac = clampf(1.0f + (io.MousePos.x - ui.dragStartMouseX) * 0.008f, 0.15f, 4.0f);
+        o->size = {clampf(ui.dragStartSize.x * fac, 0.02f, 4.0f),
+                   clampf(ui.dragStartSize.y * fac, 0.02f, 4.0f),
+                   clampf(ui.dragStartSize.z * fac, 0.02f, 4.0f)};
+        updateArrayDups(ui, state, o); state.sceneDirty = state.renderDirty = true;
+        char hb[64]; std::snprintf(hb, sizeof(hb), "Uniform Scale: %.2fx", fac); ui.gizmoHudText = hb;
+      } else if (ui.gizmoActiveKind == 9) {
+        o->rnd = clampf(ui.dragStartVal + (io.MousePos.x - ui.dragStartMouseX) * 0.0025f, 0.0f, 0.5f);
+        state.sceneDirty = state.renderDirty = true;
+        char hb[64]; std::snprintf(hb, sizeof(hb), "Round / Bevel: %.3f", o->rnd); ui.gizmoHudText = hb;
+      } else if (ui.gizmoActiveKind == 10) {
+        o->k = clampf(ui.dragStartVal + (io.MousePos.x - ui.dragStartMouseX) * 0.003f, 0.0f, 0.8f);
+        state.sceneDirty = state.renderDirty = true;
+        char hb[64]; std::snprintf(hb, sizeof(hb), "Smooth Blend k: %.3f", o->k); ui.gizmoHudText = hb;
+      }
+
+      // Live numeric HUD badge next to cursor while dragging any gizmo
+      if (ui.gizmoActiveKind == 1) {
+        static const char* AXN[3] = {"X","Y","Z"};
+        char hb[64]; std::snprintf(hb, sizeof(hb), "Move %s: %.2f", AXN[ui.gizmoAxis], o->pos[ui.gizmoAxis]); ui.gizmoHudText = hb;
+      } else if (ui.gizmoActiveKind == 3) {
+        static const char* AXN[3] = {"X","Y","Z"};
+        char hb[64]; std::snprintf(hb, sizeof(hb), "Scale %s: %.2f", AXN[ui.gizmoAxis], o->size[ui.gizmoAxis]); ui.gizmoHudText = hb;
+      } else if (ui.gizmoActiveKind == 5) {
+        static const char* AXN[3] = {"X","Y","Z"};
+        char hb[64]; std::snprintf(hb, sizeof(hb), "Rotate %s: %.1f deg", AXN[ui.gizmoAxis], o->rot[ui.gizmoAxis]); ui.gizmoHudText = hb;
+      }
+      if (!ui.gizmoHudText.empty()) {
+        ImDrawList* fg = ImGui::GetForegroundDrawList();
+        ImVec2 hp(io.MousePos.x + 16.0f, io.MousePos.y - 26.0f);
+        ImVec2 ts = ImGui::CalcTextSize(ui.gizmoHudText.c_str());
+        fg->AddRectFilled(ImVec2(hp.x - 6, hp.y - 4), ImVec2(hp.x + ts.x + 6, hp.y + ts.y + 4), IM_COL32(18, 22, 30, 235), 5.0f);
+        fg->AddRect(ImVec2(hp.x - 6, hp.y - 4), ImVec2(hp.x + ts.x + 6, hp.y + ts.y + 4), IM_COL32(232, 156, 74, 220), 5.0f);
+        fg->AddText(hp, IM_COL32(248, 210, 120, 255), ui.gizmoHudText.c_str());
+      }
+    } else {
+      ui.gizmoDragging = false; ui.dupIds.clear(); ui.gizmoHudText.clear(); state.commitUndo();
+    }
+  }
+}
+
+void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer, TextureBank& texBank, int winW, int winH, float panelOffX, float fps) {
+  ImVec2 disp = ImGui::GetIO().DisplaySize;
+  float topH = ImGui::GetFrameHeight() + 6.0f;
+  float statusH = ImGui::GetFrameHeight() + 12.0f;
+
+  // 4-Column MagicaCSG Docked Dimensions (dynamically resizable via splitters!)
+  const float sceneW  = ui.showInspector ? ui.sceneW  : 0.0f;
+  const float strokeW = ui.showInspector ? ui.strokeW : 0.0f;
+  const float gizmoW  = ui.showInspector ? ui.gizmoW  : 0.0f;
+  const float matterW = ui.showInspector ? ui.matterW : 0.0f;
+  const float leftW   = sceneW + strokeW;
+  const float rightW  = gizmoW + matterW;
+  const float panelH  = disp.y - topH;
+  const float vpX     = leftW;
+  const float vpW     = std::max(120.0f, disp.x - leftW - rightW);
+
+  // ---- Interactive Vertical Panel Splitters ----
+  if (ui.showInspector) {
+    ImGuiIO& io = ImGui::GetIO();
+    ImDrawList* fg = ImGui::GetForegroundDrawList();
+    float splitX[4] = { sceneW, leftW, disp.x - rightW, disp.x - matterW };
+    bool anyHover = false;
+
+    for (int s = 0; s < 4; s++) {
+      bool hov = (io.MousePos.y >= topH && io.MousePos.y <= disp.y &&
+                  std::abs(io.MousePos.x - splitX[s]) <= 4.5f);
+      if (hov) anyHover = true;
+      if (ui.activeSplitter < 0 && hov && ImGui::IsMouseClicked(0)) {
+        ui.activeSplitter = s;
+      }
+      if (ui.activeSplitter == s || hov) {
+        fg->AddLine(ImVec2(splitX[s], topH), ImVec2(splitX[s], disp.y),
+          ui.activeSplitter == s ? IM_COL32(245, 175, 85, 255) : IM_COL32(229, 154, 74, 190), 2.5f);
+      }
+    }
+    if (anyHover || ui.activeSplitter >= 0) {
+      ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+    }
+    if (ui.activeSplitter >= 0) {
+      if (ImGui::IsMouseDown(0)) {
+        float mx = io.MousePos.x;
+        float minVp = 240.0f;
+        if (ui.activeSplitter == 0) {
+          float maxS = std::max(130.0f, disp.x - rightW - minVp - ui.strokeW);
+          ui.sceneW = clampf(mx, 130.0f, std::min(340.0f, maxS));
+        } else if (ui.activeSplitter == 1) {
+          float maxSt = std::max(165.0f, disp.x - rightW - minVp - ui.sceneW);
+          ui.strokeW = clampf(mx - ui.sceneW, 165.0f, std::min(340.0f, maxSt));
+        } else if (ui.activeSplitter == 2) {
+          float maxG = std::max(165.0f, disp.x - leftW - minVp - ui.matterW);
+          ui.gizmoW = clampf((disp.x - ui.matterW) - mx, 165.0f, std::min(340.0f, maxG));
+        } else if (ui.activeSplitter == 3) {
+          float maxM = std::max(165.0f, disp.x - leftW - minVp - ui.gizmoW);
+          ui.matterW = clampf(disp.x - mx, 165.0f, std::min(360.0f, maxM));
+        }
+        state.renderDirty = true;
+      } else {
+        ui.activeSplitter = -1;
+      }
+    }
+  }
+
+  // ---- Top Menu Bar ----
+  if (ImGui::BeginMainMenuBar()) {
+    topH = ImGui::GetWindowHeight();
+    auto modeBtn = [&](const char* lbl, bool active, bool setModel) {
+      if (active) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.90f, 0.60f, 0.29f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.08f, 0.08f, 0.08f, 1.0f));
+      }
+      if (ImGui::SmallButton(lbl)) { state.G.modelMode = setModel; state.renderDirty = true; }
+      if (active) ImGui::PopStyleColor(2);
+    };
+    modeBtn("Model", state.G.modelMode, true);
+    ImGui::SameLine(0, 3);
+    modeBtn("Render", !state.G.modelMode, false);
+    ImGui::SameLine(0, 12);
+
+    if (ImGui::BeginMenu("File")) {
+      if (ImGui::MenuItem("New: Tokamak Fusion Core")) state.loadPresetTokamak();
+      if (ImGui::MenuItem("New: Sculpted Bug Character")) state.loadPresetBug();
+      if (ImGui::MenuItem("New: CSG Cube")) state.loadPresetCube();
+      if (ImGui::MenuItem("New: Studio Glass & Neon")) state.loadPresetGlass();
+      if (ImGui::MenuItem("New: Architectural Arch")) state.loadPresetArch();
+      ImGui::Separator();
+      if (ImGui::MenuItem("Add 3D Text Shape")) addTextShape(state, texBank);
+      if (ImGui::MenuItem("Import Transparent PNG (Extrude 3D)...")) importPngShape(state, texBank);
+      if (ImGui::MenuItem("Apply Graphic / Texture to Selected...")) applyDecalToSelected(state, texBank, state.selected());
+      ImGui::Separator();
+      if (ImGui::MenuItem("Save Render PNG...")) {
+        std::string p = openSaveDialog("PNG Image (*.png)\0*.png\0", "png", "blendray_render.png");
+        if (!p.empty()) state.statusMsg = renderer.savePng(p, winW, winH) ? ("Saved " + p) : "PNG save failed.";
+      }
+      if (ImGui::MenuItem("Export GLB...")) doExportMesh(state, 2);
+      if (ImGui::MenuItem("Export OBJ...")) doExportMesh(state, 0);
+      if (ImGui::MenuItem("Export STL...")) doExportMesh(state, 1);
+      ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Edit")) {
+      if (ImGui::MenuItem("Undo", "Ctrl+Z", false, !state.undoStack.empty())) state.undo();
+      if (ImGui::MenuItem("Redo", "Ctrl+Y", false, !state.redoStack.empty())) state.redo();
+      ImGui::Separator();
+      if (ImGui::MenuItem("Add Group")) addNewShape(state, SHAPE_GROUP);
+      if (ImGui::BeginMenu("Add Object Schematic (100)")) {
+        for (int c = 0; c < SCHEMATIC_CAT_COUNT; c++) {
+          if (ImGui::BeginMenu(SCHEMATIC_CATEGORIES[c])) {
+            for (int i = 0; i < SCHEMATIC_COUNT; i++) {
+              if (SCHEMATICS[i].catIdx == c && ImGui::MenuItem(SCHEMATICS[i].name)) {
+                spawnSchematic(state, i);
+              }
+            }
+            ImGui::EndMenu();
+          }
+        }
+        ImGui::EndMenu();
+      }
+      if (ImGui::MenuItem("Clear Scene")) { state.ops.clear(); state.selId = -1; state.commitUndo(); state.sceneDirty = state.renderDirty = true; }
+      ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("View")) {
+      if (ImGui::MenuItem("Toggle Studio Panels", "Tab", ui.showInspector)) { ui.showInspector = !ui.showInspector; state.renderDirty = true; }
+      if (ImGui::MenuItem("Toggle Ortho / Persp", "O", state.G.ortho)) { state.G.ortho = !state.G.ortho; state.renderDirty = true; }
+      if (ImGui::MenuItem("Settings...")) ui.showSettings = true;
+      if (ImGui::MenuItem("Switch Dark / Light Theme")) { state.G.darkTheme = !state.G.darkTheme; applyRayFieldTheme(state.G.darkTheme); }
+      ImGui::EndMenu();
+    }
+
+    // Center brand title
+    float cx = (disp.x - 115.0f) * 0.5f;
+    if (cx > ImGui::GetCursorPosX()) ImGui::SetCursorPosX(cx);
+    if (texBank.logoTex()) {
+      ImGui::Image((ImTextureID)(intptr_t)texBank.logoTex(), ImVec2(18, 18));
+      ImGui::SameLine(0, 6);
+    }
+    if (ui.fontBold) ImGui::PushFont(ui.fontBold);
+    ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.30f, 1.0f), "BLENDRAY");
+    if (ui.fontBold) ImGui::PopFont();
+
+    // Right quick icons
+    float rx = disp.x - 220.0f;
+    if (rx > ImGui::GetCursorPosX()) ImGui::SetCursorPosX(rx);
+    if (iconButton(texBank, "##t_undo", 30, 15, false, "Undo (Ctrl+Z)")) state.undo();
+    ImGui::SameLine(0, 3);
+    if (iconButton(texBank, "##t_redo", 31, 15, false, "Redo (Ctrl+Y)")) state.redo();
+    ImGui::SameLine(0, 6);
+    if (ImGui::SmallButton("Settings")) ui.showSettings = true;
+    ImGui::SameLine(0, 4);
+    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.90f, 0.60f, 0.29f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.08f, 0.08f, 0.08f, 1.0f));
+    if (ImGui::SmallButton("Export")) doExportMesh(state, 2);
+    ImGui::PopStyleColor(2);
+    ImGui::EndMainMenuBar();
+  }
+
+  ImGuiWindowFlags colFlags = ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar;
+
+  if (ui.showInspector) {
+    // =========================================================================
+    // COLUMN 1 (LEFT): SCENE PANEL (Objects/Groups + Numbered Stroke Stack)
+    // =========================================================================
+    ImGui::SetNextWindowPos(ImVec2(0, topH), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(sceneW, panelH), ImGuiCond_Always);
+    ImGui::Begin("##SceneCol", nullptr, colFlags);
+    panelHeader(ui, "SCENE");
+
+    // Groups section
+    ImGui::TextDisabled("Objects / Groups");
+    ImGui::SameLine(sceneW - 38.0f);
+    if (iconButton(texBank, "##addgrp", 8, 14, false, "New Group")) addNewShape(state, SHAPE_GROUP);
+    ImGui::BeginChild("##grps", ImVec2(0, 88), true);
+    for (int i = 0; i < (int)state.ops.size(); i++) {
+      if (state.ops[i].type != SHAPE_GROUP) continue;
+      bool isSel = (state.ops[i].id == state.selId);
+      ImGui::PushID(state.ops[i].id);
+      drawMiniIcon(texBank, 8, 14, ImVec4(0.92f, 0.65f, 0.32f, 1.0f));
+      ImGui::SameLine(0, 4);
+      if (ImGui::Selectable(state.ops[i].name.c_str(), isSel)) state.selId = state.ops[i].id;
+      ImGui::PopID();
+    }
+    ImGui::EndChild();
+
+    // Strokes section (000, 001, ... with Eye + mini primitive icon + [sub]/[int]/[pnt])
+    ImGui::TextDisabled("Strokes (%d)", (int)state.ops.size());
+    ImGui::BeginChild("##strokes", ImVec2(0, 0), true);
+    for (int i = 0; i < (int)state.ops.size(); i++) {
+      Shape& s = state.ops[i];
+      ImGui::PushID(s.id);
+      if (s.parentId >= 0) ImGui::Indent(10.0f);
+      if (iconButton(texBank, "##vis", 14, 13, s.vis, "Toggle Visibility")) {
+        s.vis = !s.vis; state.commitUndo(); state.sceneDirty = state.renderDirty = true;
+      }
+      ImGui::SameLine(0, 4);
+      drawMiniIcon(texBank, shapeToIcon(s.type), 14, ImVec4(s.col.x * 0.7f + 0.3f, s.col.y * 0.7f + 0.3f, s.col.z * 0.7f + 0.3f, 1.0f));
+      ImGui::SameLine(0, 4);
+      char lbl[96];
+      std::snprintf(lbl, sizeof(lbl), "%03d %s %s", i, s.name.c_str(), s.type == SHAPE_GROUP ? "" : CSG_SHORT[s.op]);
+      if (ImGui::Selectable(lbl, s.id == state.selId)) state.selId = s.id;
+      if (ImGui::BeginPopupContextItem("##row_ctx")) {
+        drawShapeContextItems(state, texBank, i);
+        ImGui::EndPopup();
+        if (s.parentId >= 0) ImGui::Unindent(10.0f);
+        ImGui::PopID();
+        break;
+      }
+      if (s.parentId >= 0) ImGui::Unindent(10.0f);
+      ImGui::PopID();
+    }
+    ImGui::EndChild();
+    ImGui::End();
+
+    // =========================================================================
+    // COLUMN 2 (LEFT-2): STROKE PANEL (4x2 Primitives, 4 CSG, Mirror, Sliders)
+    // =========================================================================
+    ImGui::SetNextWindowPos(ImVec2(sceneW, topH), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(strokeW, panelH), ImGuiCond_Always);
+    ImGui::Begin("##StrokeCol", nullptr, colFlags);
+    panelHeader(ui, "STROKE");
+
+    // 4x2 Primitive Icon Grid (click or drag & drop to 3D viewport!)
+    static const int PRIM_GRID[8] = {
+      SHAPE_SPHERE, SHAPE_BOX, SHAPE_TORUS, SHAPE_CYLINDER,
+      SHAPE_CAPSULE, SHAPE_CONE, SHAPE_TRAPEZOID, SHAPE_CURVE
+    };
+    const float btnSz = 30.0f;
+    for (int i = 0; i < 8; i++) {
+      int t = PRIM_GRID[i];
+      char id[24]; std::snprintf(id, sizeof(id), "##p%d", t);
+      std::string tip = std::string("Add ") + SHAPE_NAMES[t] + " (or drag into scene)";
+      bool active = (state.selected() && state.selected()->type == t);
+      if (iconButton(texBank, id, shapeToIcon(t), btnSz, active, tip.c_str())) addNewShape(state, t);
+      if (ImGui::IsItemActive() && ImGui::IsMouseDragging(0, 4.0f)) ui.draggingStrokeType = t;
+      if ((i % 4) != 3) ImGui::SameLine(0, 4);
+    }
+    if (iconButton(texBank, "##p_grp", 8, btnSz, false, "Add Group")) addNewShape(state, SHAPE_GROUP);
+    ImGui::SameLine(0, 4);
+    if (iconButton(texBank, "##p_img", 9, btnSz, false, "Import Transparent PNG (Extrude 3D)")) importPngShape(state, texBank);
+    ImGui::SameLine(0, 4);
+    {
+      bool txtAct = (state.selected() && state.selected()->type == SHAPE_TEXT);
+      if (txtAct) ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.92f, 0.62f, 0.30f, 1.0f));
+      if (ui.fontBold) ImGui::PushFont(ui.fontBold);
+      if (ImGui::Button("T##p_txt", ImVec2(btnSz + 8.0f, btnSz + 6.0f))) addTextShape(state, texBank);
+      if (ui.fontBold) ImGui::PopFont();
+      if (txtAct) ImGui::PopStyleColor();
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add 3D Text Shape (with selectable fonts)");
+    }
+
+    if (ImGui::CollapsingHeader("Object Schematics (100)")) {
+      static int schemCat = 0; // 0 = All, 1..10 = categories
+      static char schemSearch[64] = "";
+      static const char* CAT_FILTER[SCHEMATIC_CAT_COUNT + 1] = {
+        "All (100)", "Furniture (10)", "Characters (10)", "Nature (10)", "Architecture (10)",
+        "Vehicles (10)", "Tech (10)", "Kitchen & Food (10)", "Tools & Weapons (10)",
+        "Sci-Fi & Space (10)", "Decor & Sports (10)"
+      };
+      ImGui::SetNextItemWidth(-1);
+      ImGui::InputTextWithHint("##schem_flt", "Search 100 objects...", schemSearch, sizeof(schemSearch));
+      ImGui::SetNextItemWidth(-1);
+      ImGui::Combo("##schem_cat", &schemCat, CAT_FILTER, SCHEMATIC_CAT_COUNT + 1);
+
+      auto matchesFilter = [&](int idx) -> bool {
+        if (schemCat > 0 && SCHEMATICS[idx].catIdx != (schemCat - 1)) return false;
+        if (schemSearch[0] == '\0') return true;
+        std::string nm = SCHEMATICS[idx].name;
+        std::string cat = SCHEMATIC_CATEGORIES[SCHEMATICS[idx].catIdx];
+        std::string q = schemSearch;
+        for (auto& ch : nm) ch = (char)std::tolower((unsigned char)ch);
+        for (auto& ch : cat) ch = (char)std::tolower((unsigned char)ch);
+        for (auto& ch : q) ch = (char)std::tolower((unsigned char)ch);
+        return nm.find(q) != std::string::npos || cat.find(q) != std::string::npos;
+      };
+
+      ImGui::BeginChild("##schem_grid", ImVec2(0, 220), true);
+      ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f, 5.0f));
+      ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.5f, 0.5f));
+      float bw = (ImGui::GetContentRegionAvail().x - 5.0f) * 0.5f;
+      float bh = ImGui::GetFrameHeight();
+      int colIdx = 0;
+      for (int i = 0; i < SCHEMATIC_COUNT; i++) {
+        if (!matchesFilter(i)) continue;
+        if (ImGui::Button(SCHEMATICS[i].name, ImVec2(bw, bh))) {
+          spawnSchematic(state, i);
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s (%s)", SCHEMATICS[i].name, SCHEMATIC_CATEGORIES[SCHEMATICS[i].catIdx]);
+        if ((colIdx % 2) == 0) ImGui::SameLine(0, 5.0f);
+        colIdx++;
+      }
+      ImGui::PopStyleVar(2);
+      if (colIdx == 0) ImGui::TextDisabled("No matching objects.");
+      ImGui::EndChild();
+    }
+
+    ImGui::Spacing();
+    // 4 CSG Operation Icons
+    Shape* o = state.selected();
+    for (int op = 0; op < 4; op++) {
+      char id[24]; std::snprintf(id, sizeof(id), "##op%d", op);
+      bool on = (o && o->op == op);
+      if (iconButton(texBank, id, 10 + op, btnSz, on, CSG_NAMES[op]) && o) {
+        o->op = op; state.commitUndo(); state.sceneDirty = state.renderDirty = true;
+      }
+      if (op < 3) ImGui::SameLine(0, 4);
+    }
+
+    ImGui::Separator();
+    if (o) {
+      bool chg = false;
+      // Compact Mirror X Y Z matrix
+      drawMiniIcon(texBank, 20, 16, ImVec4(0.8f,0.85f,0.9f,1));
+      ImGui::SameLine(0, 6);
+      chg |= ImGui::Checkbox("X##mx", &o->mirror[0]); ImGui::SameLine(0, 4);
+      chg |= ImGui::Checkbox("Y##my", &o->mirror[1]); ImGui::SameLine(0, 4);
+      chg |= ImGui::Checkbox("Z##mz", &o->mirror[2]);
+
+      // Array repeat
+      drawMiniIcon(texBank, 21, 16, ImVec4(0.8f,0.85f,0.9f,1));
+      ImGui::SameLine(0, 6);
+      ImGui::SetNextItemWidth(-1);
+      chg |= ImGui::Combo("##arr", &o->arrayMode, ARRAY_NAMES, 3);
+      if (o->arrayMode > 0) chg |= ImGui::SliderInt("Count", &o->arrayCount, 2, 12);
+      if (o->arrayMode == 1) chg |= ImGui::SliderFloat("Space", &o->arraySpacing, 0.2f, 4.0f);
+
+      ImGui::Separator();
+      // Shape-specific MagicaCSG sliders
+      if (o->type == SHAPE_SPHERE) chg |= ImGui::SliderFloat("Power", &o->spherePower, 0.5f, 8.0f);
+      if (o->type == SHAPE_TRAPEZOID) {
+        chg |= ImGui::SliderFloat("Top W", &o->trapTopWidth, 0.0f, 2.0f);
+        chg |= ImGui::SliderFloat("Vertex", &o->trapTopOffset, -1.5f, 1.5f);
+      }
+      if (o->type == SHAPE_CURVE) {
+        o->curveCount = std::clamp(o->curveCount, 3, 8);
+        ImGui::TextDisabled("Spline Points (%d / 8)", o->curveCount);
+        if (ImGui::SmallButton("+ Add Point") && o->curveCount < 8) {
+          int n = o->curveCount;
+          Vec3 dir = o->cp[n - 1] - o->cp[n - 2];
+          float len = vLen(dir);
+          if (len < 0.05f) dir = {0.45f, 0.0f, 0.0f};
+          else dir = dir * (0.48f / len);
+          o->cp[n] = o->cp[n - 1] + dir;
+          o->cr[n] = o->cr[n - 1];
+          o->curveCount++;
+          state.commitUndo(); chg = true;
+        }
+        ImGui::SameLine(0, 4);
+        if (ImGui::SmallButton("- Remove") && o->curveCount > 3) {
+          o->curveCount--;
+          state.commitUndo(); chg = true;
+        }
+        ImGui::SameLine(0, 4);
+        if (ImGui::SmallButton("Subdiv") && o->curveCount < 8) {
+          int bestI = 0; float bestL = -1.0f;
+          for (int i = 0; i < o->curveCount - 1; i++) {
+            float l = vLen(o->cp[i + 1] - o->cp[i]);
+            if (l > bestL) { bestL = l; bestI = i; }
+          }
+          for (int i = o->curveCount; i > bestI + 1; i--) {
+            o->cp[i] = o->cp[i - 1]; o->cr[i] = o->cr[i - 1];
+          }
+          o->cp[bestI + 1] = (o->cp[bestI] + o->cp[bestI + 2]) * 0.5f;
+          o->cr[bestI + 1] = (o->cr[bestI] + o->cr[bestI + 2]) * 0.5f;
+          o->curveCount++;
+          state.commitUndo(); chg = true;
+        }
+        chg |= ImGui::Checkbox("2D Lock", &o->curve2D);
+        ImGui::SameLine(0, 6);
+        if (ImGui::SmallButton("Uniform R")) {
+          for (int i = 1; i < 8; i++) o->cr[i] = o->cr[0];
+          state.commitUndo(); chg = true;
+        }
+        if (ImGui::SmallButton("Arc")) {
+          o->curveCount = 3; o->cp[0] = {-0.7f, -0.2f, 0}; o->cp[1] = {0, 0.7f, 0}; o->cp[2] = {0.7f, -0.2f, 0};
+          state.commitUndo(); chg = true;
+        }
+        ImGui::SameLine(0, 4);
+        if (ImGui::SmallButton("S-Curve")) {
+          o->curveCount = 4; o->cp[0] = {-0.8f, -0.35f, 0}; o->cp[1] = {-0.25f, 0.55f, 0}; o->cp[2] = {0.25f, -0.55f, 0}; o->cp[3] = {0.8f, 0.35f, 0};
+          state.commitUndo(); chg = true;
+        }
+        ImGui::SameLine(0, 4);
+        if (ImGui::SmallButton("Wave 5")) {
+          o->curveCount = 5;
+          o->cp[0] = {-0.90f, 0.0f, 0}; o->cp[1] = {-0.45f, 0.48f, 0}; o->cp[2] = {0.0f, -0.35f, 0}; o->cp[3] = {0.45f, 0.48f, 0}; o->cp[4] = {0.90f, 0.0f, 0};
+          state.commitUndo(); chg = true;
+        }
+        ImGui::SameLine(0, 4);
+        if (ImGui::SmallButton("Spiral 6")) {
+          o->curveCount = 6;
+          for (int i = 0; i < 6; i++) {
+            float a = i * 1.15f;
+            o->cp[i] = {std::cos(a) * 0.55f, -0.55f + i * 0.24f, std::sin(a) * 0.55f};
+          }
+          state.commitUndo(); chg = true;
+        }
+        for (int i = 0; i < o->curveCount; i++) {
+          char rlbl[24]; std::snprintf(rlbl, sizeof(rlbl), "Point %d Radius", i + 1);
+          chg |= raySliderFloat(texBank, rlbl, o->cr[i], 0.01f, 0.6f, 0.09f, state);
+        }
+      }
+      if (o->type == SHAPE_IMAGE) chg |= ImGui::Checkbox("PNG Colors", &o->useImgCol);
+      if (o->type == SHAPE_TEXT) {
+        char txtBuf[128];
+        std::strncpy(txtBuf, o->textStr.c_str(), sizeof(txtBuf) - 1);
+        txtBuf[sizeof(txtBuf) - 1] = '\0';
+        ImGui::TextDisabled("3D Text");
+        ImGui::SetNextItemWidth(-1);
+        bool textChanged = ImGui::InputText("##txt_str", txtBuf, sizeof(txtBuf));
+        if (textChanged) o->textStr = txtBuf;
+        ImGui::SetNextItemWidth(-1);
+        bool fontChanged = ImGui::Combo("##txt_font", &o->fontIdx, FONT_NAMES, 6);
+        if (textChanged || fontChanged) {
+          if (o->imgSlot < 0) o->imgSlot = texBank.findFreeImgSlot(state.ops);
+          if (o->imgSlot >= 0) {
+            std::string err;
+            if (!texBank.renderTextSdf(o->textStr, o->fontIdx, o->imgSlot, err)) state.statusMsg = err;
+          }
+          chg = true;
+        }
+      }
+
+      // Core Stroke Modifiers (textured RayField sliders, right-click to reset!)
+      chg |= raySliderFloat(texBank, "Blend", o->k, 0.0f, 0.8f, 0.0f, state);
+      chg |= rayToggle(texBank, "Chamfer Bevel", o->chamfer);
+      if (o->type != SHAPE_GROUP) {
+        chg |= raySliderFloat(texBank, "Shell", o->shell, 0.0f, 0.35f, 0.0f, state);
+        chg |= raySliderFloat(texBank, "Hole",  o->hole, 0.0f, 1.2f, 0.0f, state);
+        chg |= raySliderFloat(texBank, "Round", o->rnd, 0.0f, 0.5f, 0.0f, state);
+        chg |= raySliderFloat(texBank, "Cone",  o->taper, -0.9f, 0.9f, 0.0f, state);
+        chg |= raySliderFloat(texBank, "Twist", o->twist, -3.0f, 3.0f, 0.0f, state);
+        chg |= raySliderFloat(texBank, "Bend",  o->bend, -2.0f, 2.0f, 0.0f, state);
+      }
+
+      if (chg) state.sceneDirty = state.renderDirty = true;
+      if (ImGui::IsItemDeactivatedAfterEdit()) state.commitUndo();
+
+      ImGui::Separator();
+      // Bottom Quick Action Icons: Copy, Paste, Duplicate, Delete
+      if (iconButton(texBank, "##s_cp", 24, 24, false, "Copy Transform")) {
+        state.clipboard = {true, o->pos, o->rot, o->size, o->rnd};
+        state.statusMsg = "Copied transform.";
+      }
+      ImGui::SameLine(0, 6);
+      if (iconButton(texBank, "##s_ps", 25, 24, false, "Paste Transform") && state.clipboard.valid) {
+        o->pos = state.clipboard.pos; o->rot = state.clipboard.rot; o->size = state.clipboard.size; o->rnd = state.clipboard.rnd;
+        state.commitUndo(); state.sceneDirty = state.renderDirty = true;
+      }
+      ImGui::SameLine(0, 6);
+      if (iconButton(texBank, "##s_du", 26, 24, false, "Duplicate Stroke")) {
+        int idx = state.selectedIndex();
+        if (idx >= 0) {
+          Shape cp = state.ops[idx]; cp.id = state.allocId(); cp.name += " Copy"; cp.pos.x += 0.2f;
+          state.ops.insert(state.ops.begin() + idx + 1, cp); state.selId = cp.id;
+          state.commitUndo(); state.sceneDirty = state.renderDirty = true;
+        }
+      }
+      ImGui::SameLine(0, 6);
+      if (iconButton(texBank, "##s_dl", 27, 24, false, "Delete Stroke (Del)")) {
+        int idx = state.selectedIndex();
+        if (idx >= 0) {
+          state.ops.erase(state.ops.begin() + idx);
+          state.selId = state.ops.empty() ? -1 : state.ops[std::min(idx, (int)state.ops.size()-1)].id;
+          state.commitUndo(); state.sceneDirty = state.renderDirty = true;
+        }
+      }
+    }
+    ImGui::End();
+
+    // =========================================================================
+    // COLUMN 3 (RIGHT-1): GIZMO PANEL (Tools, Size, Pos, Rot, Align, Flip, Snap)
+    // =========================================================================
+    ImGui::SetNextWindowPos(ImVec2(disp.x - rightW, topH), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(gizmoW, panelH), ImGuiCond_Always);
+    ImGui::Begin("##GizmoCol", nullptr, colFlags);
+    panelHeader(ui, "GIZMO");
+
+    // 4 Transform Tool Icons
+    if (iconButton(texBank, "##g_m", 16, 28, state.gizmoMode == 0, "Move (W)")) state.gizmoMode = 0; ImGui::SameLine(0, 4);
+    if (iconButton(texBank, "##g_s", 17, 28, state.gizmoMode == 1, "Scale (E)")) state.gizmoMode = 1; ImGui::SameLine(0, 4);
+    if (iconButton(texBank, "##g_r", 18, 28, state.gizmoMode == 2, "Rotate (R)")) state.gizmoMode = 2; ImGui::SameLine(0, 4);
+    if (iconButton(texBank, "##g_f", 19, 28, state.gizmoMode == 3, "Free Surface Move (G)")) state.gizmoMode = 3;
+
+    if (o) {
+      bool chg = false;
+      ImGui::Separator();
+      if (o->type != SHAPE_GROUP && o->type != SHAPE_CURVE) {
+        chg |= rayAxisVec3("Size", o->size, 0.01f, 0.02f, 4.0f, 0.5f, state);
+      }
+      chg |= rayAxisVec3("Position", o->pos, 0.01f, -8.0f, 8.0f, 0.0f, state);
+      chg |= rayAxisVec3("Rotation", o->rot, 0.5f, -180.0f, 180.0f, 0.0f, state);
+
+      ImGui::Separator();
+      ImGui::TextDisabled("Align & Flip");
+      if (iconButton(texBank, "##al_rot", 22, 24, false, "Align Rotation to Nearest 90 Axes")) {
+        o->rot.x = std::round(o->rot.x / 90.0f) * 90.0f;
+        o->rot.y = std::round(o->rot.y / 90.0f) * 90.0f;
+        o->rot.z = std::round(o->rot.z / 90.0f) * 90.0f;
+        state.commitUndo(); chg = true;
+      }
+      ImGui::SameLine(0, 4);
+      if (iconButton(texBank, "##fl_x", 23, 24, false, "Flip Stroke Across X")) {
+        o->pos.x = -o->pos.x; o->rot.y = -o->rot.y; o->rot.z = -o->rot.z;
+        state.commitUndo(); chg = true;
+      }
+      ImGui::SameLine(0, 4);
+      if (ImGui::SmallButton("Zero")) { o->pos = {0,0,0}; o->rot = {0,0,0}; state.commitUndo(); chg = true; }
+      int curIdx = state.selectedIndex();
+      if (curIdx > 0 && ImGui::Button("Align to Previous", ImVec2(-1, 0))) {
+        o->pos = state.ops[curIdx - 1].pos; o->rot = state.ops[curIdx - 1].rot;
+        state.commitUndo(); chg = true;
+      }
+      if (ImGui::SmallButton("Flip Y")) { o->pos.y = -o->pos.y; state.commitUndo(); chg = true; }
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Flip Z")) { o->pos.z = -o->pos.z; state.commitUndo(); chg = true; }
+
+      if (chg) state.sceneDirty = state.renderDirty = true;
+      if (ImGui::IsItemDeactivatedAfterEdit()) state.commitUndo();
+    }
+
+    ImGui::Separator();
+    ImGui::TextDisabled("Snap & Lock");
+    raySliderFloat(texBank, "Grid Snap", state.G.snapStep, 0.05f, 1.0f, 0.25f, state);
+    raySliderFloat(texBank, "Angle Snap", state.G.snapAngle, 5.0f, 45.0f, 15.0f, state, "%.0f deg");
+    rayToggle(texBank, "Show Gizmos", state.G.showGizmos);
+    ImGui::End();
+
+    // =========================================================================
+    // COLUMN 4 (RIGHT-2): MATTER PANEL (PBR Material, Graphic, Environment, Export)
+    // =========================================================================
+    ImGui::SetNextWindowPos(ImVec2(disp.x - matterW, topH), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(matterW, panelH), ImGuiCond_Always);
+    ImGui::Begin("##MatterCol", nullptr, colFlags);
+    panelHeader(ui, "MATTER");
+
+    if (o && o->type != SHAPE_GROUP) {
+      bool chg = false;
+      if (ImGui::CollapsingHeader("Matter A (PBR)", ImGuiTreeNodeFlags_DefaultOpen)) {
+        chg |= ImGui::ColorEdit3("Color", &o->col.x, ImGuiColorEditFlags_NoInputs);
+        chg |= raySliderFloat(texBank, "Roughness", o->roughness, 0.02f, 1.0f, 0.45f, state);
+        chg |= raySliderFloat(texBank, "Metallic",  o->metallic, 0.0f, 1.0f, 0.0f, state);
+        chg |= raySliderFloat(texBank, "Clearcoat", o->clearcoat, 0.0f, 1.0f, 0.0f, state);
+        chg |= raySliderFloat(texBank, "Subsurface",o->sss, 0.0f, 1.0f, 0.0f, state);
+        chg |= raySliderFloat(texBank, "Glass",     o->transmission, 0.0f, 1.0f, 0.0f, state);
+        if (o->transmission > 0.01f) chg |= raySliderFloat(texBank, "IOR", o->ior, 1.0f, 2.5f, 1.5f, state);
+        chg |= raySliderFloat(texBank, "Emission",  o->emission, 0.0f, 15.0f, 0.0f, state);
+        if (o->emission > 0.01f) chg |= ImGui::ColorEdit3("EmitC", &o->emissiveCol.x, ImGuiColorEditFlags_NoInputs);
+      }
+      if (ImGui::CollapsingHeader("Surface Graphic", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::TextDisabled("Default Textures (10)");
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f, 5.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.5f, 0.5f));
+        float bw = (ImGui::GetContentRegionAvail().x - 5.0f) * 0.5f;
+        float bh = ImGui::GetFrameHeight();
+        for (int i = 0; i < BUILTIN_DEC_COUNT; i++) {
+          bool active = (o->decSlot == i);
+          if (active) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.90f, 0.60f, 0.29f, 0.90f));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.08f, 0.08f, 0.08f, 1.0f));
+          }
+          if (ImGui::Button(BUILTIN_TEX_NAMES[i], ImVec2(bw, bh))) {
+            if (active) {
+              o->decSlot = -1;
+            } else {
+              bool wasNone = (o->decSlot < 0);
+              o->decSlot = i;
+              if (wasNone) o->decMode = 1; // Box Triplanar wraps cleanly on all 3D primitives
+            }
+            state.commitUndo();
+            chg = true;
+          }
+          if (active) ImGui::PopStyleColor(2);
+          if ((i % 2) == 0) ImGui::SameLine(0, 5.0f);
+        }
+        ImGui::PopStyleVar(2);
+        ImGui::Spacing();
+        if (ImGui::Button("+ Custom PNG / JPG...", ImVec2(-1, 0))) applyDecalToSelected(state, texBank, o);
+        if (o->decSlot >= 0) {
+          if (ImGui::Button("Clear Texture", ImVec2(-1, 0))) { o->decSlot = -1; state.commitUndo(); chg = true; }
+          chg |= ImGui::Combo("Map", &o->decMode, DECAL_NAMES, 4);
+          chg |= raySliderFloat(texBank, "Tile", o->decTile, 0.25f, 6.0f, 1.0f, state);
+          chg |= raySliderFloat(texBank, "Alpha", o->decAlpha, 0.0f, 1.0f, 1.0f, state);
+        }
+      }
+      if (chg) state.sceneDirty = state.renderDirty = true;
+      if (ImGui::IsItemDeactivatedAfterEdit()) state.commitUndo();
+    }
+
+    if (ImGui::CollapsingHeader("Environment")) {
+      Settings& G = state.G;
+      bool r = false;
+      r |= ImGui::SliderInt("Bounce", &G.bounces, 1, 8);
+      r |= ImGui::SliderFloat("Sun Az", &G.az, 0.0f, 360.0f);
+      r |= ImGui::SliderFloat("Sun El", &G.el, 2.0f, 89.0f);
+      r |= ImGui::SliderFloat("Sun Pw", &G.sunI, 0.0f, 10.0f);
+      r |= ImGui::SliderFloat("Sky", &G.sky, 0.0f, 2.5f);
+      r |= ImGui::Combo("Floor", &G.groundMode, GROUND_NAMES, 6);
+      if (G.groundMode == 5) r |= ImGui::ColorEdit3("Sweep", &G.backdropColor.x, ImGuiColorEditFlags_NoInputs);
+      else if (G.groundMode > 1) r |= ImGui::ColorEdit3("FlrCol", &G.groundColor.x, ImGuiColorEditFlags_NoInputs);
+      r |= rayToggle(texBank, "Point Light", G.ptLightOn);
+      if (G.ptLightOn) {
+        r |= raySliderFloat(texBank, "Light Power", G.ptLightIntensity, 0.0f, 25.0f, 6.0f, state);
+        r |= rayAxisVec3("Light Pos", G.ptLightPos, 0.1f, -8.0f, 8.0f, 0.0f, state);
+      }
+      r |= raySliderFloat(texBank, "FOV", G.fov, 20.0f, 85.0f, 38.0f, state, "%.0f deg");
+      r |= raySliderFloat(texBank, "DoF Aper", G.dofAperture, 0.0f, 0.25f, 0.0f, state);
+      r |= raySliderFloat(texBank, "Focus Dist", G.dofFocus, 0.5f, 15.0f, 4.5f, state);
+      r |= rayToggle(texBank, "Denoiser", G.denoiser);
+      if (r) state.renderDirty = true;
+    }
+
+    if (ImGui::CollapsingHeader("Export")) {
+      static const char* RES_LBL[] = {"Draft (64)", "Medium (128)", "Fine (192)"};
+      static const int RES_VAL[] = {64, 128, 192};
+      int rIdx = state.G.exportRes == 64 ? 0 : (state.G.exportRes == 192 ? 2 : 1);
+      if (ImGui::Combo("Mesh", &rIdx, RES_LBL, 3)) state.G.exportRes = RES_VAL[rIdx];
+      if (ImGui::Button("GLB", ImVec2(58, 0))) doExportMesh(state, 2); ImGui::SameLine();
+      if (ImGui::Button("OBJ", ImVec2(58, 0))) doExportMesh(state, 0); ImGui::SameLine();
+      if (ImGui::Button("STL", ImVec2(58, 0))) doExportMesh(state, 1);
+      if (ImGui::Button("Save Render PNG", ImVec2(-1, 0))) {
+        std::string p = openSaveDialog("PNG Image (*.png)\0*.png\0", "png", "blendray_render.png");
+        if (!p.empty()) state.statusMsg = renderer.savePng(p, winW, winH) ? ("Saved " + p) : "PNG save failed.";
+      }
+    }
+    ImGui::End();
+  }
+
+  // =========================================================================
+  // CENTER VIEWPORT OVERLAYS (Top-Left Res Stepper + Top-Right Space + Bottom Console)
+  // =========================================================================
+  ImGuiWindowFlags vpBarFlags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar;
+
+  // Top-left glass viewport pill: Array Dup count + Decrease/Increase Resolution (⊖ ⊕) + PickRep
+  ImGui::SetNextWindowPos(ImVec2(vpX + 10.0f, topH + 8.0f), ImGuiCond_Always);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 5.0f));
+  ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.065f, 0.075f, 0.100f, 0.86f));
+  ImGui::Begin("##vp_tl", nullptr, vpBarFlags);
+  if (ImGui::SmallButton("-")) state.arrayDupCount = std::max(1, state.arrayDupCount - 1);
+  ImGui::SameLine(0, 3);
+  if (ImGui::SmallButton("+")) state.arrayDupCount = std::min(12, state.arrayDupCount + 1);
+  ImGui::SameLine(0, 5);
+  ImGui::Text("%d", state.arrayDupCount);
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("Array Duplicates count (Shift+Drag gizmo)");
+  ImGui::SameLine(0, 8);
+  if (iconButton(texBank, "##res_dn", 28, 17, false, "Decrease Resolution")) {
+    state.G.renderScale = clampf(std::round((state.G.renderScale - 0.25f) * 4.0f) / 4.0f, 0.25f, 1.0f);
+    state.renderDirty = true;
+  }
+  ImGui::SameLine(0, 3);
+  if (iconButton(texBank, "##res_up", 29, 17, false, "Increase Resolution")) {
+    state.G.renderScale = clampf(std::round((state.G.renderScale + 0.25f) * 4.0f) / 4.0f, 0.25f, 1.0f);
+    state.renderDirty = true;
+  }
+  ImGui::SameLine(0, 5);
+  ImGui::TextDisabled("%d%%", (int)std::round(state.G.renderScale * 100.0f));
+  ImGui::SameLine(0, 8);
+  rayCheckbox(texBank, "PickRep", state.pickReplaceOps);
+  ImGui::End();
+
+  // Top-right glass viewport pill: Local | Global | ScaleDist
+  ImGui::SetNextWindowPos(ImVec2(vpX + vpW - 10.0f, topH + 8.0f), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
+  ImGui::Begin("##vp_tr", nullptr, vpBarFlags);
+  auto pill = [&](const char* lbl, bool on) {
+    if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.90f, 0.60f, 0.29f, 0.45f));
+    bool c = ImGui::SmallButton(lbl);
+    if (on) ImGui::PopStyleColor();
+    return c;
+  };
+  if (pill("Local", state.localSpace)) state.localSpace = true; ImGui::SameLine(0, 3);
+  if (pill("Global", !state.localSpace)) state.localSpace = false; ImGui::SameLine(0, 6);
+  if (pill("ScaleDist", state.scaleDistMode)) state.scaleDistMode = !state.scaleDistMode;
+  ImGui::End();
+
+  // Left-side On-Canvas Floating Gizmo & Shape Control Rail (always accessible on canvas!)
+  ImGui::SetNextWindowPos(ImVec2(vpX + 10.0f, topH + 46.0f), ImGuiCond_Always);
+  ImGui::Begin("##vp_gizmo_rail", nullptr, vpBarFlags);
+  {
+    const float rSz = 22.0f;
+    // Transform Modes
+    if (iconButton(texBank, "##cg_m", 16, rSz, state.gizmoMode == 0, "Move (W) - Drag arrows, planar squares, or center")) state.gizmoMode = 0;
+    if (iconButton(texBank, "##cg_s", 17, rSz, state.gizmoMode == 1, "Scale (E) - Drag cubes or outer Uniform Scale ring")) state.gizmoMode = 1;
+    if (iconButton(texBank, "##cg_r", 18, rSz, state.gizmoMode == 2, "Rotate (R) - Drag RGB rings")) state.gizmoMode = 2;
+    if (iconButton(texBank, "##cg_f", 19, rSz, state.gizmoMode == 3, "Free Surface Move (G) - Slide across shapes")) state.gizmoMode = 3;
+
+    Shape* sel = state.selected();
+    if (sel) {
+      ImGui::Separator();
+      // Quick CSG Ops right on canvas
+      for (int op = 0; op < 4; op++) {
+        char id[24]; std::snprintf(id, sizeof(id), "##cg_op%d", op);
+        if (iconButton(texBank, id, 10 + op, rSz, sel->op == op, CSG_NAMES[op])) {
+          sel->op = op; state.commitUndo(); state.sceneDirty = state.renderDirty = true;
+        }
+      }
+      ImGui::Separator();
+      // Quick Shape Controls right on canvas
+      if (iconButton(texBank, "##cg_mx", 20, rSz, sel->mirror[0], "Toggle Mirror X")) {
+        sel->mirror[0] = !sel->mirror[0]; state.commitUndo(); state.sceneDirty = state.renderDirty = true;
+      }
+      if (iconButton(texBank, "##cg_al", 22, rSz, false, "Align Rotation to 90 deg")) {
+        sel->rot.x = std::round(sel->rot.x / 90.0f) * 90.0f;
+        sel->rot.y = std::round(sel->rot.y / 90.0f) * 90.0f;
+        sel->rot.z = std::round(sel->rot.z / 90.0f) * 90.0f;
+        state.commitUndo(); state.sceneDirty = state.renderDirty = true;
+      }
+      if (iconButton(texBank, "##cg_fl", 23, rSz, false, "Flip Across X")) {
+        sel->pos.x = -sel->pos.x; sel->rot.y = -sel->rot.y; sel->rot.z = -sel->rot.z;
+        state.commitUndo(); state.sceneDirty = state.renderDirty = true;
+      }
+      ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2.0f, 4.0f));
+      ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.5f, 0.5f));
+      float railBtnW = rSz + 12.0f;
+      if (ImGui::Button("Flr##cg_flr", ImVec2(railBtnW, 0.0f))) {
+        float halfH = (sel->type == SHAPE_SPHERE) ? sel->size.x : sel->size.y;
+        sel->pos.y = -1.0f + halfH;
+        state.commitUndo(); state.sceneDirty = state.renderDirty = true;
+        state.statusMsg = "Dropped to floor.";
+      }
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("Drop Shape onto Floor (Y = -1.0)");
+      if (ImGui::Button("Foc##cg_foc", ImVec2(railBtnW, 0.0f))) {
+        focusCameraOnShape(state, sel);
+      }
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("Focus Camera on Selected (F)");
+      ImGui::PopStyleVar(2);
+      if (iconButton(texBank, "##cg_du", 26, rSz, false, "Duplicate Selected (Ctrl+D)")) {
+        int idx = state.selectedIndex();
+        if (idx >= 0 && (int)state.ops.size() < MAX_GPU_SHAPES) {
+          Shape cp = state.ops[idx]; cp.id = state.allocId(); cp.name += " Copy"; cp.pos.x += 0.25f;
+          state.ops.insert(state.ops.begin() + idx + 1, cp); state.selId = cp.id;
+          state.commitUndo(); state.sceneDirty = state.renderDirty = true;
+        }
+      }
+      if (iconButton(texBank, "##cg_dl", 27, rSz, false, "Delete Selected (Del)")) {
+        int idx = state.selectedIndex();
+        if (idx >= 0) {
+          state.ops.erase(state.ops.begin() + idx);
+          state.selId = state.ops.empty() ? -1 : state.ops[std::min(idx, (int)state.ops.size() - 1)].id;
+          state.commitUndo(); state.sceneDirty = state.renderDirty = true;
+        }
+      }
+    }
+  }
+  ImGui::End();
+
+  ImGui::PopStyleColor();
+  ImGui::PopStyleVar(2);
+
+  // Drag & Drop stroke from Stroke icon grid to 3D viewport
+  if (ui.draggingStrokeType >= 0) {
+    ImGuiIO& io = ImGui::GetIO();
+    ImGui::GetForegroundDrawList()->AddText(
+      ImVec2(io.MousePos.x + 14, io.MousePos.y - 10),
+      IM_COL32(245, 175, 85, 255),
+      (std::string("Drop ") + SHAPE_NAMES[ui.draggingStrokeType]).c_str()
+    );
+    if (!ImGui::IsMouseDown(0)) {
+      if (!io.WantCaptureMouse) {
+        Vec3 ro, rd;
+        rayAtPixel(io.MousePos.x, io.MousePos.y, (float)winW, (float)winH, panelOffX, state.cam, state.G.fov, state.G.ortho, ro, rd);
+        PickResult pk = pickRayCpu(state.ops, ro, rd, -1, false);
+        Vec3 dropPos = {0, 0, 0};
+        if (pk.hit) dropPos = pk.point;
+        else rayPlaneHit(ro, rd, {0, 0, 0}, {0, 1, 0}, dropPos);
+        addNewShape(state, ui.draggingStrokeType, &dropPos);
+        state.statusMsg = std::string("Dropped ") + SHAPE_NAMES[ui.draggingStrokeType];
+      }
+      ui.draggingStrokeType = -1;
+    }
+  }
+
+  // ---- Bottom Console & Camera Bar (anchored cleanly inside center viewport) ----
+  ImGui::SetNextWindowPos(ImVec2(vpX, disp.y - statusH), ImGuiCond_Always);
+  ImGui::SetNextWindowSize(ImVec2(vpW, statusH), ImGuiCond_Always);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 5.0f));
+  ImGui::Begin("##consolebar", nullptr, colFlags | ImGuiWindowFlags_NoScrollbar);
+  ImGui::SetNextItemWidth(std::min(240.0f, vpW * 0.32f));
+  if (ui.fontMono) ImGui::PushFont(ui.fontMono);
+  if (ImGui::InputTextWithHint("##con", "> console (preset tokamak, res 0.5)", ui.consoleBuf, sizeof(ui.consoleBuf), ImGuiInputTextFlags_EnterReturnsTrue)) {
+    runConsoleCommand(state, ui.consoleBuf);
+    ui.consoleBuf[0] = '\0';
+  }
+  if (ui.fontMono) ImGui::PopFont();
+  ImGui::SameLine(0, 10);
+  if (state.G.modelMode) ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.30f, 1.0f), "Model %.0f FPS", fps);
+  else ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.30f, 1.0f), "%d/%d smp", renderer.frameCount(), state.G.maxSamples);
+  ImGui::SameLine(0, 10);
+  if (pill("Orth", state.G.ortho)) { state.G.ortho = true; state.renderDirty = true; }
+  ImGui::SameLine(0, 3);
+  if (pill("Pers", !state.G.ortho)) { state.G.ortho = false; state.renderDirty = true; }
+  ImGui::SameLine(0, 10);
+  ImGui::TextDisabled("%s", state.statusMsg.c_str());
+  ImGui::End();
+  ImGui::PopStyleVar();
+
+  // ---- Settings Modal ----
+  if (ui.showSettings) {
+    ImGui::SetNextWindowSize(ImVec2(440, 320), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("BlendRay Settings", &ui.showSettings)) {
+      ImGui::SliderFloat("Render Scale", &state.G.renderScale, 0.25f, 1.0f);
+      ImGui::SliderInt("Max Samples", &state.G.maxSamples, 32, 4096);
+      ImGui::Checkbox("Interactive Fast Preview", &state.G.interactivePreview);
+      ImGui::Checkbox("Edge-Aware Denoiser", &state.G.denoiser);
+      ImGui::Checkbox("Show Gizmos", &state.G.showGizmos);
+      if (ImGui::Checkbox("Dark Theme", &state.G.darkTheme)) applyRayFieldTheme(state.G.darkTheme);
+    }
+    ImGui::End();
+  }
+
+  // ---- 3D Viewport Right-Click Context Menu ----
+  if (ui.openViewportMenu) {
+    ImGui::OpenPopup("##vp_ctx");
+    ui.openViewportMenu = false;
+  }
+  if (ImGui::BeginPopup("##vp_ctx")) {
+    if (ui.ctxHitShape && state.selected()) {
+      ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.30f, 1.0f), "%s", state.selected()->name.c_str());
+      ImGui::Separator();
+      drawShapeContextItems(state, texBank, state.selectedIndex());
+    } else {
+      ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.30f, 1.0f), "Viewport");
+      ImGui::Separator();
+      if (ImGui::BeginMenu("Add Shape Here")) {
+        static const int ADD_T[] = {SHAPE_SPHERE, SHAPE_BOX, SHAPE_TORUS, SHAPE_CYLINDER, SHAPE_CAPSULE, SHAPE_CONE, SHAPE_TRAPEZOID, SHAPE_CURVE, SHAPE_GROUP};
+        for (int t : ADD_T) {
+          if (ImGui::MenuItem(SHAPE_NAMES[t])) addNewShape(state, t, &ui.ctxDropPos);
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("3D Text")) addTextShape(state, texBank, &ui.ctxDropPos);
+        if (ImGui::MenuItem("Import Transparent PNG...")) importPngShape(state, texBank);
+        ImGui::EndMenu();
+      }
+      if (ImGui::BeginMenu("Add Schematic Here (100)")) {
+        for (int c = 0; c < SCHEMATIC_CAT_COUNT; c++) {
+          if (ImGui::BeginMenu(SCHEMATIC_CATEGORIES[c])) {
+            for (int i = 0; i < SCHEMATIC_COUNT; i++) {
+              if (SCHEMATICS[i].catIdx == c && ImGui::MenuItem(SCHEMATICS[i].name)) {
+                Vec3 drop = {ui.ctxDropPos.x, 0.0f, ui.ctxDropPos.z};
+                spawnSchematic(state, i, drop);
+              }
+            }
+            ImGui::EndMenu();
+          }
+        }
+        ImGui::EndMenu();
+      }
+      if (ImGui::BeginMenu("Camera View")) {
+        if (ImGui::MenuItem("Front")) { state.cam.yaw = 0.0f; state.cam.pitch = 0.02f; state.renderDirty = true; }
+        if (ImGui::MenuItem("Side"))  { state.cam.yaw = 1.570796f; state.cam.pitch = 0.02f; state.renderDirty = true; }
+        if (ImGui::MenuItem("Top"))   { state.cam.yaw = 0.0f; state.cam.pitch = 1.48f; state.renderDirty = true; }
+        if (ImGui::MenuItem("Reset Isometric")) { state.cam.yaw = 0.58f; state.cam.pitch = 0.34f; state.cam.dist = 5.2f; state.cam.target = {0,0,0}; state.renderDirty = true; }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Toggle Ortho / Persp", "O", state.G.ortho)) { state.G.ortho = !state.G.ortho; state.renderDirty = true; }
+        ImGui::EndMenu();
+      }
+      if (ImGui::MenuItem(state.G.modelMode ? "Switch to Render Mode" : "Switch to Model Mode", "M")) {
+        state.G.modelMode = !state.G.modelMode; state.renderDirty = true;
+      }
+      if (ImGui::MenuItem("Unhide All Strokes")) {
+        for (auto& s : state.ops) s.vis = true;
+        state.commitUndo(); state.sceneDirty = state.renderDirty = true;
+      }
+    }
+    ImGui::EndPopup();
+  }
+
+  drawGizmosAndViewCube(ui, state, winW, winH, panelOffX, vpX + vpW, disp.y - statusH);
+}

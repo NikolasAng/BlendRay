@@ -1,0 +1,62 @@
+#pragma once
+#include "scene.h"
+#include "renderer.h"
+#include "textures.h"
+#include "imgui.h"
+#include <vector>
+
+struct UiContext {
+  bool showInspector = true;
+  bool showSettings = false;
+  int settingsTab = 0;
+
+  // Typography hierarchy
+  ImFont* fontRegular = nullptr;
+  ImFont* fontBold    = nullptr;
+  ImFont* fontMono    = nullptr;
+
+  // Resizable 4-column studio panel widths
+  float sceneW  = 200.0f;
+  float strokeW = 225.0f;
+  float gizmoW  = 220.0f;
+  float matterW = 235.0f;
+  int activeSplitter = -1; // 0: Scene|Stroke, 1: Stroke|VP, 2: VP|Gizmo, 3: Gizmo|Matter
+
+  // Gizmo drag state
+  bool gizmoDragging = false;
+  int gizmoActiveKind = 0; // 1=moveAxis, 2=movePlane, 3=scaleAxis, 4=curvePt, 5=rotateRing, 6=surfaceSlide, 7=planarMove, 8=uniformScale, 9=round, 10=blendK
+  int gizmoAxis = 0;
+  Vec3 dragStartPos;
+  Vec3 dragStartSize;
+  Vec3 dragStartRot;
+  Vec3 dragStartCp;
+  Vec3 dragPlaneHit0;
+  Vec3 dragPlaneNormal = {0, 1, 0};
+  float dragStartVal = 0.0f;
+  float dragStartMouseX = 0.0f;
+  float dragStartMouseY = 0.0f;
+  float dragT0 = 0.0f;
+  float dragAng0 = 0.0f;
+  Mat3 dragR0;
+  Mat3 dragInvR0;
+  Vec3 dragWorldP0;
+  Vec3 dragAxisVec;
+  std::string gizmoHudText;
+
+  // Live Shift+Gizmo Array Duplicates
+  std::vector<int> dupIds;
+
+  // Drag & Drop stroke from toolbar to 3D viewport
+  int draggingStrokeType = -1;
+
+  // Interactive Command Console
+  char consoleBuf[128] = {};
+
+  // Right-click 3D viewport context menu trigger
+  bool openViewportMenu = false;
+  bool ctxHitShape = false;
+  Vec3 ctxDropPos = {0, 0, 0};
+};
+
+void applyRayFieldTheme(bool dark);
+void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer, TextureBank& texBank, int winW, int winH, float panelOffX, float fps);

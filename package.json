@@ -1,0 +1,17 @@
+{
+  "name": "rayfield",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "RayField — WebGL2 SDF Modeler & Progressive Path Tracer",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "vite": "^6.2.0",
+    "vitest": "^3.0.8"
+  }
+}

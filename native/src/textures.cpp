@@ -1,0 +1,514 @@
+#include "textures.h"
+#include <cmath>
+#include <cstring>
+#include <algorithm>
+#include <set>
+
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
+
+const char* FONT_NAMES[6] = {
+  "Segoe UI Bold",
+  "Impact",
+  "Georgia Bold",
+  "Consolas Bold",
+  "Arial Black",
+  "Trebuchet MS Bold"
+};
+
+static const char* WIN_FONT_FACES[6] = {
+  "Segoe UI", "Impact", "Georgia", "Consolas", "Arial Black", "Trebuchet MS"
+};
+
+const char* BUILTIN_TEX_NAMES[BUILTIN_DEC_COUNT] = {
+  "Checker", "Carbon", "Brushed", "Wood", "Marble",
+  "Brick", "Hex Tech", "Stripes", "Dots", "Circuit"
+};
+
+static float hash21(float x, float y) {
+  float h = std::sin(x * 127.1f + y * 311.7f) * 43758.5453f;
+  return h - std::floor(h);
+}
+
+static float valueNoise(float x, float y) {
+  float ix = std::floor(x), iy = std::floor(y);
+  float fx = x - ix, fy = y - iy;
+  fx = fx * fx * (3.0f - 2.0f * fx);
+  fy = fy * fy * (3.0f - 2.0f * fy);
+  float a = hash21(ix, iy), b = hash21(ix + 1, iy);
+  float c = hash21(ix, iy + 1), d = hash21(ix + 1, iy + 1);
+  return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
+}
+
+static float fbm(float x, float y) {
+  float v = 0.0f, amp = 0.5f;
+  for (int i = 0; i < 4; i++) { v += amp * valueNoise(x, y); x *= 2.02f; y *= 2.02f; amp *= 0.5f; }
+  return v;
+}
+
+static std::vector<uint8_t> buildBuiltinTexture(int idx, int N) {
+  std::vector<uint8_t> out((size_t)N * N * 4);
+  for (int y = 0; y < N; y++) {
+    float v = (float)y / N;
+    for (int x = 0; x < N; x++) {
+      float u = (float)x / N;
+      float r = 0.8f, g = 0.8f, b = 0.8f;
+
+      if (idx == 0) { // Checker
+        int c = ((int)(u * 8.0f) + (int)(v * 8.0f)) & 1;
+        r = g = b = c ? 0.92f : 0.16f;
+      } else if (idx == 1) { // Carbon Fiber
+        int gx = (int)(u * 32.0f), gy = (int)(v * 32.0f);
+        float fx = (u * 32.0f) - gx, fy = (v * 32.0f) - gy;
+        bool horiz = ((gx + gy) & 1) == 0;
+        float shade = horiz ? (0.14f + 0.18f * std::sin(fx * 3.14159f)) : (0.10f + 0.16f * std::sin(fy * 3.14159f));
+        r = shade * 0.95f; g = shade; b = shade * 1.08f;
+      } else if (idx == 2) { // Brushed Steel
+        float streak = 0.58f + 0.14f * valueNoise(u * 4.0f, v * 160.0f) + 0.08f * valueNoise(u * 12.0f, v * 48.0f);
+        r = streak * 0.94f; g = streak * 0.97f; b = streak * 1.03f;
+      } else if (idx == 3) { // Wood Grain
+        float n = fbm(u * 4.0f, v * 14.0f);
+        float ring = 0.5f + 0.5f * std::sin((u * 18.0f + n * 4.5f) * 3.14159f);
+        r = 0.34f + 0.34f * ring; g = 0.20f + 0.22f * ring; b = 0.11f + 0.10f * ring;
+      } else if (idx == 4) { // Marble
+        float n = fbm(u * 6.0f, v * 6.0f);
+        float vein = std::pow(std::abs(std::sin((u * 5.0f + v * 3.0f + n * 3.8f) * 3.14159f)), 0.35f);
+        r = 0.30f + 0.65f * vein; g = 0.32f + 0.63f * vein; b = 0.36f + 0.60f * vein;
+      } else if (idx == 5) { // Brick Wall
+        float row = std::floor(v * 10.0f);
+        float bx = std::fmod(u * 5.0f + (std::fmod(row, 2.0f) * 0.5f), 1.0f);
+        float by = std::fmod(v * 10.0f, 1.0f);
+        bool mortar = (bx < 0.06f || by < 0.09f);
+        if (mortar) { r = 0.72f; g = 0.70f; b = 0.66f; }
+        else {
+          float var = 0.85f + 0.25f * hash21(std::floor(u * 5.0f + row * 0.5f), row);
+          r = clampf(0.68f * var); g = clampf(0.28f * var); b = clampf(0.20f * var);
+        }
+      } else if (idx == 6) { // Hex Tech
+        float sx = u * 12.0f, sy = v * 12.0f * 0.866f;
+        float gx = std::fmod(sx + 0.5f * std::floor(sy), 1.0f) - 0.5f;
+        float gy = std::fmod(sy, 1.0f) - 0.5f;
+        float d = std::max(std::abs(gx), std::abs(gx) * 0.5f + std::abs(gy) * 0.866f);
+        bool edge = d > 0.41f;
+        r = edge ? 0.90f : 0.14f; g = edge ? 0.60f : 0.17f; b = edge ? 0.28f : 0.23f;
+      } else if (idx == 7) { // Diagonal Stripes
+        float s = std::fmod((u + v) * 8.0f, 1.0f);
+        bool a = s < 0.5f;
+        r = a ? 0.92f : 0.14f; g = a ? 0.68f : 0.15f; b = a ? 0.20f : 0.18f;
+      } else if (idx == 8) { // Polka Dots
+        float fx = std::fmod(u * 8.0f, 1.0f) - 0.5f;
+        float fy = std::fmod(v * 8.0f, 1.0f) - 0.5f;
+        bool dot = std::hypot(fx, fy) < 0.24f;
+        r = dot ? 0.95f : 0.20f; g = dot ? 0.88f : 0.28f; b = dot ? 0.76f : 0.42f;
+      } else { // Circuit Grid
+        float fx = std::fmod(u * 10.0f, 1.0f), fy = std::fmod(v * 10.0f, 1.0f);
+        bool trace = (fx < 0.08f || fy < 0.08f);
+        bool node = std::hypot(fx - 0.04f, fy - 0.04f) < 0.13f;
+        if (node) { r = 0.96f; g = 0.68f; b = 0.30f; }
+        else if (trace) { r = 0.22f; g = 0.52f; b = 0.68f; }
+        else { r = 0.09f; g = 0.12f; b = 0.17f; }
+      }
+
+      size_t o = ((size_t)y * N + x) * 4;
+      out[o + 0] = (uint8_t)std::clamp((int)(r * 255.0f), 0, 255);
+      out[o + 1] = (uint8_t)std::clamp((int)(g * 255.0f), 0, 255);
+      out[o + 2] = (uint8_t)std::clamp((int)(b * 255.0f), 0, 255);
+      out[o + 3] = 255;
+    }
+  }
+  return out;
+}
+
+static void edt1(const std::vector<double>& f, int n, std::vector<double>& d, std::vector<int>& v, std::vector<double>& z) {
+  int k = 0;
+  v[0] = 0;
+  z[0] = -1e20;
+  z[1] = 1e20;
+  for (int q = 1; q < n; q++) {
+    double s;
+    for (;;) {
+      int p = v[k];
+      s = ((f[q] + (double)q * q) - (f[p] + (double)p * p)) / (2.0 * q - 2.0 * p);
+      if (s <= z[k]) k--;
+      else break;
+    }
+    k++;
+    v[k] = q;
+    z[k] = s;
+    z[k + 1] = 1e20;
+  }
+  k = 0;
+  for (int q = 0; q < n; q++) {
+    while (z[k + 1] < q) k++;
+    d[q] = (double)(q - v[k]) * (q - v[k]) + f[v[k]];
+  }
+}
+
+static std::vector<double> edt2(const std::vector<uint8_t>& on, int N) {
+  std::vector<double> g((size_t)N * N), f(N), d(N), z(N + 1);
+  std::vector<int> v(N);
+  for (int x = 0; x < N; x++) {
+    for (int y = 0; y < N; y++) f[y] = on[(size_t)y * N + x] ? 0.0 : 1e9;
+    edt1(f, N, d, v, z);
+    for (int y = 0; y < N; y++) g[(size_t)y * N + x] = d[y];
+  }
+  for (int y = 0; y < N; y++) {
+    for (int x = 0; x < N; x++) f[x] = g[(size_t)y * N + x];
+    edt1(f, N, d, v, z);
+    for (int x = 0; x < N; x++) g[(size_t)y * N + x] = d[x];
+  }
+  return g;
+}
+
+static std::vector<uint8_t> resampleFit(const uint8_t* src, int sw, int sh, int dstN, int pad) {
+  std::vector<uint8_t> out((size_t)dstN * dstN * 4, 0);
+  float sc = (float)(dstN - pad) / (float)std::max(sw, sh);
+  float dw = sw * sc, dh = sh * sc;
+  float ox = (dstN - dw) * 0.5f, oy = (dstN - dh) * 0.5f;
+
+  for (int y = 0; y < dstN; y++) {
+    float sy = (y + 0.5f - oy) / sc - 0.5f;
+    if (sy < -0.5f || sy > sh - 0.5f) continue;
+    int y0 = std::clamp((int)std::floor(sy), 0, sh - 1);
+    int y1 = std::clamp(y0 + 1, 0, sh - 1);
+    float fy = std::clamp(sy - y0, 0.0f, 1.0f);
+    for (int x = 0; x < dstN; x++) {
+      float sx = (x + 0.5f - ox) / sc - 0.5f;
+      if (sx < -0.5f || sx > sw - 0.5f) continue;
+      int x0 = std::clamp((int)std::floor(sx), 0, sw - 1);
+      int x1 = std::clamp(x0 + 1, 0, sw - 1);
+      float fx = std::clamp(sx - x0, 0.0f, 1.0f);
+
+      size_t oIdx = ((size_t)y * dstN + x) * 4;
+      for (int c = 0; c < 4; c++) {
+        float c00 = src[((size_t)y0 * sw + x0) * 4 + c];
+        float c10 = src[((size_t)y0 * sw + x1) * 4 + c];
+        float c01 = src[((size_t)y1 * sw + x0) * 4 + c];
+        float c11 = src[((size_t)y1 * sw + x1) * 4 + c];
+        float val = (c00 * (1 - fx) + c10 * fx) * (1 - fy) + (c01 * (1 - fx) + c11 * fx) * fy;
+        out[oIdx + c] = (uint8_t)std::clamp((int)std::round(val), 0, 255);
+      }
+    }
+  }
+  return out;
+}
+
+static std::vector<uint8_t> dilateRgba(const std::vector<uint8_t>& px, int N, bool keepAlpha) {
+  std::vector<float> rgb((size_t)N * N * 3, 0.0f);
+  std::vector<uint8_t> have((size_t)N * N, 0);
+  for (int i = 0; i < N * N; i++) {
+    if (px[i * 4 + 3] > 127) {
+      have[i] = 1;
+      rgb[i * 3 + 0] = px[i * 4 + 0];
+      rgb[i * 3 + 1] = px[i * 4 + 1];
+      rgb[i * 3 + 2] = px[i * 4 + 2];
+    }
+  }
+  for (int it = 0; it < 16; it++) {
+    auto nh = have;
+    auto nr = rgb;
+    for (int y = 0; y < N; y++) {
+      for (int x = 0; x < N; x++) {
+        int i = y * N + x;
+        if (have[i]) continue;
+        float r = 0, g = 0, b = 0; int cnt = 0;
+        for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+          int yy = y + dy, xx = x + dx;
+          if (yy < 0 || xx < 0 || yy >= N || xx >= N) continue;
+          int j = yy * N + xx;
+          if (have[j]) { r += rgb[j*3]; g += rgb[j*3+1]; b += rgb[j*3+2]; cnt++; }
+        }
+        if (cnt) { nh[i] = 1; nr[i*3] = r/cnt; nr[i*3+1] = g/cnt; nr[i*3+2] = b/cnt; }
+      }
+    }
+    have.swap(nh);
+    rgb.swap(nr);
+  }
+  std::vector<uint8_t> out((size_t)N * N * 4);
+  for (int y = 0; y < N; y++) {
+    for (int x = 0; x < N; x++) {
+      int i = y * N + x;
+      int o = ((N - 1 - y) * N + x) * 4;
+      out[o + 0] = (uint8_t)std::clamp((int)rgb[i*3 + 0], 0, 255);
+      out[o + 1] = (uint8_t)std::clamp((int)rgb[i*3 + 1], 0, 255);
+      out[o + 2] = (uint8_t)std::clamp((int)rgb[i*3 + 2], 0, 255);
+      out[o + 3] = keepAlpha ? px[i*4 + 3] : 255;
+    }
+  }
+  return out;
+}
+
+void TextureBank::init() {
+  glGenTextures(1, &m_imgTex);
+  glf.ActiveTexture(GL_TEXTURE2);
+  glBindTexture(GL_TEXTURE_2D_ARRAY, m_imgTex);
+  glf.TexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_R16F, TEX_NI, TEX_NI, MAX_TEX_SLOTS);
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  std::vector<float> ones((size_t)TEX_NI * TEX_NI * MAX_TEX_SLOTS, 1.0f);
+  glf.TexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, TEX_NI, TEX_NI, MAX_TEX_SLOTS, GL_RED, GL_FLOAT, ones.data());
+
+  glGenTextures(1, &m_colTex);
+  glf.ActiveTexture(GL_TEXTURE3);
+  glBindTexture(GL_TEXTURE_2D_ARRAY, m_colTex);
+  glf.TexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_SRGB8_ALPHA8, TEX_NC, TEX_NC, MAX_TEX_SLOTS);
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+  glGenTextures(1, &m_decTex);
+  glf.ActiveTexture(GL_TEXTURE4);
+  glBindTexture(GL_TEXTURE_2D_ARRAY, m_decTex);
+  glf.TexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_SRGB8_ALPHA8, TEX_NC, TEX_NC, TOTAL_DEC_SLOTS);
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
+
+  // Populate 10 built-in studio textures into layers 0..9
+  for (int i = 0; i < BUILTIN_DEC_COUNT; i++) {
+    auto texData = buildBuiltinTexture(i, TEX_NC);
+    glf.TexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, i, TEX_NC, TEX_NC, 1, GL_RGBA, GL_UNSIGNED_BYTE, texData.data());
+  }
+
+  glf.ActiveTexture(GL_TEXTURE0);
+}
+
+void TextureBank::shutdown() {
+  if (m_imgTex) glDeleteTextures(1, &m_imgTex);
+  if (m_colTex) glDeleteTextures(1, &m_colTex);
+  if (m_decTex) glDeleteTextures(1, &m_decTex);
+  if (m_iconTex) glDeleteTextures(1, &m_iconTex);
+  if (m_sliderTex) glDeleteTextures(1, &m_sliderTex);
+  if (m_logoTex) glDeleteTextures(1, &m_logoTex);
+  m_imgTex = m_colTex = m_decTex = m_iconTex = m_sliderTex = m_logoTex = 0;
+}
+
+bool TextureBank::loadLogo(const std::string& path, GLFWwindow* win) {
+  int w = 0, h = 0, comp = 0;
+  uint8_t* raw = stbi_load(path.c_str(), &w, &h, &comp, 4);
+  if (!raw) return false;
+  if (win) {
+    GLFWimage icon{w, h, raw};
+    glfwSetWindowIcon(win, 1, &icon);
+  }
+  glGenTextures(1, &m_logoTex);
+  glBindTexture(GL_TEXTURE_2D, m_logoTex);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, raw);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  stbi_image_free(raw);
+  return true;
+}
+
+bool TextureBank::loadSliderSheet(const std::string& path) {
+  int w = 0, h = 0, comp = 0;
+  uint8_t* raw = stbi_load(path.c_str(), &w, &h, &comp, 4);
+  if (!raw) return false;
+  glGenTextures(1, &m_sliderTex);
+  glBindTexture(GL_TEXTURE_2D, m_sliderTex);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, raw);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  stbi_image_free(raw);
+  return true;
+}
+
+bool TextureBank::loadIconSheet(const std::string& path) {
+  int w = 0, h = 0, comp = 0;
+  uint8_t* raw = stbi_load(path.c_str(), &w, &h, &comp, 4);
+  if (!raw) return false;
+
+  // If the sheet is an opaque RGB preview (like buttons1.png with dark slate bg + 1px grid),
+  // convert luminance above the dark slate background into clean antialiased alpha on pure white RGB!
+  bool hasTrans = false;
+  for (int i = 0; i < w * h; i++) {
+    if (raw[i * 4 + 3] < 250) { hasTrans = true; break; }
+  }
+  if (!hasTrans && w == 512 && h == 256) {
+    for (int y = 0; y < h; y++) {
+      for (int x = 0; x < w; x++) {
+        int i = (y * w + x) * 4;
+        if (x % 64 <= 1 || y % 64 <= 1 || x % 64 >= 63 || y % 64 >= 63) {
+          raw[i] = raw[i+1] = raw[i+2] = 255; raw[i+3] = 0;
+          continue;
+        }
+        float lum = 0.299f * raw[i] + 0.587f * raw[i+1] + 0.114f * raw[i+2];
+        float a = std::clamp((lum - 36.0f) / (215.0f - 36.0f), 0.0f, 1.0f);
+        raw[i] = raw[i+1] = raw[i+2] = 255;
+        raw[i+3] = (uint8_t)std::round(a * 255.0f);
+      }
+    }
+  }
+
+  glGenTextures(1, &m_iconTex);
+  glBindTexture(GL_TEXTURE_2D, m_iconTex);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, raw);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  stbi_image_free(raw);
+  return true;
+}
+
+int TextureBank::findFreeImgSlot(const std::vector<Shape>& ops) const {
+  std::set<int> used;
+  for (const auto& s : ops) if (s.type == SHAPE_IMAGE || s.type == SHAPE_TEXT) used.insert(s.imgSlot);
+  for (int i = 0; i < MAX_TEX_SLOTS; i++) if (!used.count(i)) return i;
+  return -1;
+}
+
+int TextureBank::findFreeDecSlot(const std::vector<Shape>& ops, int currentSlot) const {
+  if (currentSlot >= BUILTIN_DEC_COUNT) return currentSlot;
+  std::set<int> used;
+  for (const auto& s : ops) if (s.decSlot >= BUILTIN_DEC_COUNT) used.insert(s.decSlot);
+  for (int i = BUILTIN_DEC_COUNT; i < TOTAL_DEC_SLOTS; i++) if (!used.count(i)) return i;
+  return -1;
+}
+
+bool TextureBank::renderTextSdf(const std::string& text, int fontIdx, int layer, std::string& errOut) {
+  std::string str = text.empty() ? "BLENDRAY" : text;
+  int fi = std::clamp(fontIdx, 0, 5);
+  const int N = TEX_NI;
+
+  BITMAPINFO bmi{};
+  bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bmi.bmiHeader.biWidth = N;
+  bmi.bmiHeader.biHeight = -N; // top-down
+  bmi.bmiHeader.biPlanes = 1;
+  bmi.bmiHeader.biBitCount = 32;
+  bmi.bmiHeader.biCompression = BI_RGB;
+
+  void* bits = nullptr;
+  HDC hdc = CreateCompatibleDC(nullptr);
+  HBITMAP bmp = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+  if (!bmp || !bits) {
+    if (hdc) DeleteDC(hdc);
+    errOut = "Failed to create GDI text bitmap.";
+    return false;
+  }
+  HGDIOBJ oldBmp = SelectObject(hdc, bmp);
+  std::memset(bits, 0, (size_t)N * N * 4);
+
+  // Auto-fit font size to fit nicely within 230px width
+  int fontPx = 110;
+  HFONT hf = nullptr;
+  SIZE sz{};
+  while (fontPx >= 18) {
+    if (hf) DeleteObject(hf);
+    hf = CreateFontA(-fontPx, 0, 0, 0, FW_HEAVY, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                     OUT_OUTLINE_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+                     DEFAULT_PITCH | FF_DONTCARE, WIN_FONT_FACES[fi]);
+    SelectObject(hdc, hf);
+    GetTextExtentPoint32A(hdc, str.c_str(), (int)str.size(), &sz);
+    if (sz.cx <= N - 24 && sz.cy <= N - 24) break;
+    fontPx -= 6;
+  }
+
+  SetBkMode(hdc, TRANSPARENT);
+  SetTextColor(hdc, RGB(255, 255, 255));
+  RECT rc{0, 0, N, N};
+  DrawTextA(hdc, str.c_str(), (int)str.size(), &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+  GdiFlush();
+
+  const uint8_t* px = reinterpret_cast<const uint8_t*>(bits);
+  std::vector<uint8_t> on((size_t)N * N), off((size_t)N * N);
+  int cnt = 0;
+  for (int i = 0; i < N * N; i++) {
+    bool a = px[i * 4 + 0] > 90 || px[i * 4 + 1] > 90 || px[i * 4 + 2] > 90;
+    on[i] = a ? 1 : 0; off[i] = a ? 0 : 1; cnt += on[i];
+  }
+
+  SelectObject(hdc, oldBmp);
+  if (hf) DeleteObject(hf);
+  DeleteObject(bmp);
+  DeleteDC(hdc);
+
+  if (cnt == 0) { errOut = "Text produced no visible glyphs."; return false; }
+
+  auto dO = edt2(on, N);
+  auto dI = edt2(off, N);
+  std::vector<float> F((size_t)N * N);
+  for (int y = 0; y < N; y++) {
+    for (int x = 0; x < N; x++) {
+      int i = y * N + x;
+      double s = on[i] ? -(std::sqrt(dI[i]) - 0.5) : (std::sqrt(dO[i]) - 0.5);
+      F[(size_t)(N - 1 - y) * N + x] = (float)(s / N);
+    }
+  }
+
+  glf.ActiveTexture(GL_TEXTURE2);
+  glBindTexture(GL_TEXTURE_2D_ARRAY, m_imgTex);
+  glf.TexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, layer, N, N, 1, GL_RED, GL_FLOAT, F.data());
+  glf.ActiveTexture(GL_TEXTURE0);
+  return true;
+}
+
+bool TextureBank::loadImageSdf(const std::string& path, int layer, std::string& errOut) {
+  int w = 0, h = 0, comp = 0;
+  uint8_t* raw = stbi_load(path.c_str(), &w, &h, &comp, 4);
+  if (!raw) { errOut = "Could not load image: " + path; return false; }
+
+  auto smallPx = resampleFit(raw, w, h, TEX_NI, 8);
+  std::vector<uint8_t> on((size_t)TEX_NI * TEX_NI), off((size_t)TEX_NI * TEX_NI);
+  int cnt = 0;
+  for (int i = 0; i < TEX_NI * TEX_NI; i++) {
+    bool a = smallPx[i * 4 + 3] > 127;
+    on[i] = a ? 1 : 0; off[i] = a ? 0 : 1; cnt += on[i];
+  }
+  if (cnt == 0) {
+    stbi_image_free(raw);
+    errOut = "Image has no opaque pixels. Use a transparent PNG.";
+    return false;
+  }
+
+  auto dO = edt2(on, TEX_NI);
+  auto dI = edt2(off, TEX_NI);
+  std::vector<float> F((size_t)TEX_NI * TEX_NI);
+  for (int y = 0; y < TEX_NI; y++) {
+    for (int x = 0; x < TEX_NI; x++) {
+      int i = y * TEX_NI + x;
+      double s = on[i] ? -(std::sqrt(dI[i]) - 0.5) : (std::sqrt(dO[i]) - 0.5);
+      F[(size_t)(TEX_NI - 1 - y) * TEX_NI + x] = (float)(s / TEX_NI);
+    }
+  }
+
+  auto colPx = resampleFit(raw, w, h, TEX_NC, 16);
+  auto dilCol = dilateRgba(colPx, TEX_NC, false);
+  stbi_image_free(raw);
+
+  glf.ActiveTexture(GL_TEXTURE2);
+  glBindTexture(GL_TEXTURE_2D_ARRAY, m_imgTex);
+  glf.TexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, layer, TEX_NI, TEX_NI, 1, GL_RED, GL_FLOAT, F.data());
+
+  glf.ActiveTexture(GL_TEXTURE3);
+  glBindTexture(GL_TEXTURE_2D_ARRAY, m_colTex);
+  glf.TexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, layer, TEX_NC, TEX_NC, 1, GL_RGBA, GL_UNSIGNED_BYTE, dilCol.data());
+
+  glf.ActiveTexture(GL_TEXTURE0);
+  return true;
+}
+
+bool TextureBank::loadDecal(const std::string& path, int layer, std::string& errOut) {
+  int w = 0, h = 0, comp = 0;
+  uint8_t* raw = stbi_load(path.c_str(), &w, &h, &comp, 4);
+  if (!raw) { errOut = "Could not load decal image: " + path; return false; }
+
+  auto colPx = resampleFit(raw, w, h, TEX_NC, 0);
+  auto dilCol = dilateRgba(colPx, TEX_NC, true);
+  stbi_image_free(raw);
+
+  glf.ActiveTexture(GL_TEXTURE4);
+  glBindTexture(GL_TEXTURE_2D_ARRAY, m_decTex);
+  glf.TexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, layer, TEX_NC, TEX_NC, 1, GL_RGBA, GL_UNSIGNED_BYTE, dilCol.data());
+  glf.ActiveTexture(GL_TEXTURE0);
+  return true;
+}

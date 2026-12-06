@@ -1,0 +1,20 @@
+# Build artifacts & dependencies
+native/build/
+node_modules/
+dist/
+bench/output/
+
+# Binaries & intermediates
+*.exe
+*.obj
+*.o
+*.a
+*.lib
+*.dll
+*.pdb
+*.tmp
+
+# Runtime recovery & user state files
+autosave_recovery.blendray
+recent_files.txt
+*.blendray.tmp

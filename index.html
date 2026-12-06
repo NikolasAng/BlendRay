@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>RayField — SDF Modeler & Path Tracer</title>
+  <link rel="icon" type="image/webp" href="./logo.webp" />
+</head>
+<body>
+  <div id="app">
+    <!-- Top Menu Bar -->
+    <header id="topbar">
+      <div class="top-left">
+        <div class="brand">
+          <img src="./logo.webp" alt="RayField" />
+          RAY<span>FIELD</span>
+        </div>
+
+        <div class="seg-pill" role="group" aria-label="Workspace mode">
+          <button id="mode-model" title="Fast 60 FPS Clay/Shaded Sculpting (M)">Model</button>
+          <button id="mode-render" class="on" title="Progressive PBR Path Tracer (M)">Render</button>
+        </div>
+
+        <div class="menu-wrap" data-menu="file">
+          <button class="menu-btn">File</button>
+          <div class="menu-drop">
+            <button data-act="preset-bug">New: Sculpted Bug Character</button>
+            <button data-act="preset-cube">New: CSG Cube</button>
+            <button data-act="preset-glass">New: Studio Glass &amp; Neon</button>
+            <button data-act="preset-arch">New: Architectural Arch</button>
+            <div class="menu-sep"></div>
+            <button data-act="import-json-file">Open Scene JSON...</button>
+            <button data-act="export-json-file">Save Scene JSON</button>
+            <button data-act="save-png">Save Render PNG</button>
+          </div>
+        </div>
+
+        <div class="menu-wrap" data-menu="edit">
+          <button class="menu-btn">Edit</button>
+          <div class="menu-drop">
+            <button data-act="undo">Undo <kbd>Ctrl+Z</kbd></button>
+            <button data-act="redo">Redo <kbd>Ctrl+Y</kbd></button>
+            <div class="menu-sep"></div>
+            <button data-act="duplicate">Duplicate <kbd>Ctrl+D</kbd></button>
+            <button data-act="add-group">New Group</button>
+            <button data-act="delete">Delete Selected <kbd>Del</kbd></button>
+          </div>
+        </div>
+
+        <div class="menu-wrap" data-menu="view">
+          <button class="menu-btn">View</button>
+          <div class="menu-drop">
+            <button data-act="focus">Focus Selected <kbd>F</kbd></button>
+            <div class="menu-sep"></div>
+            <button data-act="cam-front">Front View <kbd>1</kbd></button>
+            <button data-act="cam-side">Side View <kbd>3</kbd></button>
+            <button data-act="cam-top">Top View <kbd>7</kbd></button>
+            <button data-act="cam-iso">Reset Isometric <kbd>0</kbd></button>
+            <button data-act="toggle-ortho">Toggle Ortho / Persp <kbd>O</kbd></button>
+            <div class="menu-sep"></div>
+            <button data-act="toggle-panel">Toggle Inspector <kbd>Tab</kbd></button>
+            <button data-act="toggle-theme">Switch Dark / Light Theme</button>
+          </div>
+        </div>
+
+        <div class="menu-wrap" data-menu="export">
+          <button class="menu-btn">Export</button>
+          <div class="menu-drop">
+            <button data-act="export-zip">Export ZIP (OBJ + STL + GLB)</button>
+            <button data-act="export-glb">Export GLB (Blender / Unity / Unreal)</button>
+            <div class="menu-sep"></div>
+            <button data-act="save-png">Save Render Image (PNG)</button>
+            <button data-act="export-json-file">Export Scene JSON</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="top-right">
+        <button id="btn-undo" class="btn-icon" title="Undo (Ctrl+Z)" aria-label="Undo">↶</button>
+        <button id="btn-redo" class="btn-icon" title="Redo (Ctrl+Y)" aria-label="Redo">↷</button>
+        <button id="btn-settings" class="btn-icon" title="Settings" aria-label="Settings">⚙</button>
+        <button id="btn-top-export" class="btn-primary">⬇ Export</button>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <div id="workspace">
+      <div id="view">
+        <canvas id="cv"></canvas>
+        <svg id="gz"></svg>
+
+        <!-- Floating Toolbar -->
+        <div id="bar" role="toolbar" aria-label="Shape tools">
+          <span id="bshapes" class="row"></span>
+          <i class="sp"></i>
+          <button data-m="m" class="on" title="Move (W)">Move</button>
+          <button data-m="s" title="Scale (E)">Scale</button>
+          <button data-m="r" title="Rotate (R)">Rotate</button>
+          <i class="sp"></i>
+          <select id="bop" aria-label="Operation">
+            <option value="0">Union</option>
+            <option value="1">Subtract</option>
+            <option value="2">Intersect</option>
+            <option value="3">Paint</option>
+          </select>
+          <button id="bdup" title="Duplicate (Ctrl+D)" aria-label="Duplicate">⧉</button>
+          <button id="bdel" title="Delete (Del)" aria-label="Delete">✕</button>
+          <i class="sp"></i>
+          <button id="bgfx" title="Apply an image decal to the selected shape">+Graphic</button>
+          <select id="bdm" aria-label="Graphic mapping" hidden>
+            <option value="0">Planar</option>
+            <option value="1">Box</option>
+            <option value="2">Cylinder</option>
+            <option value="3">Sphere</option>
+          </select>
+          <button id="bgx" title="Remove graphic" aria-label="Remove graphic" hidden>✕ Gfx</button>
+          <span id="sn"></span>
+        </div>
+
+        <button id="tg" aria-expanded="true">Hide Panel</button>
+        <svg id="viewcube" width="84" height="84" viewBox="0 0 84 84" aria-label="3D Orientation ViewCube"></svg>
+        <div id="toast"></div>
+        <div id="dropzone">Drop PNG (Extrude Shape) or Scene JSON here</div>
+
+        <!-- Right Inspector -->
+        <aside id="side">
+          <section class="sec">
+            <div class="sec-hdr"><span>Add Shape</span><span>▾</span></div>
+            <div class="row" id="add"></div>
+          </section>
+
+          <section class="sec">
+            <div class="sec-hdr"><span>Operation Stack</span><span>▾</span></div>
+            <div id="list"></div>
+          </section>
+
+          <section class="sec">
+            <div class="sec-hdr"><span>Selected Shape Properties</span><span>▾</span></div>
+            <div id="props"></div>
+            <div id="shape-hint" class="hint"></div>
+          </section>
+
+          <section class="sec collapsed">
+            <div class="sec-hdr"><span>Render &amp; Environment</span><span>▾</span></div>
+            <div id="glob"></div>
+          </section>
+
+          <section class="sec">
+            <div class="sec-hdr"><span>Export &amp; Pipeline</span><span>▾</span></div>
+            <div class="row">
+              <select id="mres" aria-label="Mesh resolution">
+                <option value="64">Draft (64)</option>
+                <option value="128" selected>Medium (128)</option>
+                <option value="192">Fine (192)</option>
+              </select>
+              <button id="mx-zip" class="btn-primary" style="flex:1">Export OBJ + STL + GLB</button>
+            </div>
+            <div class="row">
+              <button id="mx-glb" style="flex:1">Export GLB</button>
+              <button id="mx-png" style="flex:1">Save PNG</button>
+              <button id="mx-json" style="flex:1">Save JSON</button>
+            </div>
+            <div id="mst" class="hint">Off-thread Web Worker meshing with analytical bounds &amp; decal baking.</div>
+            <div id="err"></div>
+          </section>
+        </aside>
+      </div>
+    </div>
+
+    <!-- Bottom Status Bar -->
+    <footer id="statusbar">
+      <div class="st-group">
+        <span id="st-samples"><strong>0</strong> / 512 samples</span>
+        <span id="st-shapes">0 shapes</span>
+        <button id="btn-ortho" class="st-pill" title="Toggle Orthographic / Perspective (O)">Pers</button>
+      </div>
+      <div class="st-group">
+        <span id="st-cursor">Cursor: —</span>
+        <span class="hint">L-Drag: Orbit · R-Drag: Pan · Scroll: Zoom · Shift: Snap</span>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="modal-bg" role="dialog" aria-modal="true" aria-label="Settings">
+    <div id="settings-modal">
+      <div class="modal-body">
+        <nav id="modal-nav" class="modal-nav"></nav>
+        <div id="modal-content" class="modal-content"></div>
+      </div>
+      <div class="modal-foot">
+        <button id="btn-reset-settings">Reset Defaults</button>
+        <button id="btn-save-settings" class="btn-primary">Save Settings</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Hidden File Inputs -->
+  <input id="fi-img" type="file" accept="image/png,image/*" hidden />
+  <input id="fi-dec" type="file" accept="image/*" hidden />
+  <input id="fi-env" type="file" accept="image/*" hidden />
+  <input id="fi-json" type="file" accept="application/json,.json" hidden />
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
