@@ -90,8 +90,13 @@ inline Vec3 matToEuler(const Mat3& R) {
   return {std::atan2(-R.m[5], R.m[4]) * R2D, b * R2D, 0.0f};
 }
 
+inline float srgbChannelToLinear(float c) {
+  c = clampf(c);
+  return (c <= 0.04045f) ? (c / 12.92f) : std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
+
 inline Vec3 srgbToLinear(const Vec3& c) {
-  return {std::pow(clampf(c.x), 2.2f), std::pow(clampf(c.y), 2.2f), std::pow(clampf(c.z), 2.2f)};
+  return {srgbChannelToLinear(c.x), srgbChannelToLinear(c.y), srgbChannelToLinear(c.z)};
 }
 
 struct Camera {

@@ -8,6 +8,13 @@ vec3 aces(vec3 c) {
   return (c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14);
 }
 
+vec3 linearToSrgb(vec3 c) {
+  c = clamp(c, 0.0, 1.0);
+  vec3 sLo = c * 12.92;
+  vec3 sHi = 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055;
+  return mix(sHi, sLo, lessThanEqual(c, vec3(0.0031308)));
+}
+
 void main() {
   vec2 uv = gl_FragCoord.xy / uRes;
   ivec2 maxPx = textureSize(uTex, 0) - 1;
@@ -33,5 +40,5 @@ void main() {
   }
 
   c = aces(c);
-  o = vec4(pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+  o = vec4(linearToSrgb(c), 1.0);
 }

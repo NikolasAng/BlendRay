@@ -4,6 +4,7 @@ All notable changes to BlendRay are documented in this file.
 
 ## [Unreleased]
 ### Fixed
+- Replaced approximate `pow(2.2)` / `pow(1/2.2)` sRGB conversions with exact IEC 61966-2-1 transfer functions (`math3d.h`, `display.frag`).
 - `ComputeRenderer::savePng` now exports the accumulated render texture (`m_accumTex`) through the offscreen display FBO instead of capturing the window backbuffer with UI chrome.
 
 ### Added
