@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstring>
 #include <algorithm>
+#include <fstream>
 #include <set>
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -452,11 +453,17 @@ bool TextureBank::renderTextSdf(const std::string& text, int fontIdx, int layer,
   return true;
 }
 
-bool TextureBank::loadImageSdf(const std::string& path, int layer, std::string& errOut) {
-  int w = 0, h = 0, comp = 0;
-  uint8_t* raw = stbi_load(path.c_str(), &w, &h, &comp, 4);
-  if (!raw) { errOut = "Could not load image: " + path; return false; }
+static bool readFileBytes(const std::string& path, std::vector<uint8_t>& out) {
+  std::ifstream ifs(path, std::ios::binary | std::ios::ate);
+  if (!ifs) return false;
+  std::streamsize sz = ifs.tellg();
+  if (sz <= 0) return false;
+  out.resize((size_t)sz);
+  ifs.seekg(0);
+  return ifs.read(reinterpret_cast<char*>(out.data()), sz).good();
+}
 
+bool TextureBank::uploadImageRaw(const uint8_t* raw, int w, int h, int layer, std::string& errOut) {
   auto smallPx = resampleFit(raw, w, h, TEX_NI, 8);
   std::vector<uint8_t> on((size_t)TEX_NI * TEX_NI), off((size_t)TEX_NI * TEX_NI);
   int cnt = 0;
@@ -465,7 +472,6 @@ bool TextureBank::loadImageSdf(const std::string& path, int layer, std::string& 
     on[i] = a ? 1 : 0; off[i] = a ? 0 : 1; cnt += on[i];
   }
   if (cnt == 0) {
-    stbi_image_free(raw);
     errOut = "Image has no opaque pixels. Use a transparent PNG.";
     return false;
   }
@@ -483,7 +489,6 @@ bool TextureBank::loadImageSdf(const std::string& path, int layer, std::string& 
 
   auto colPx = resampleFit(raw, w, h, TEX_NC, 16);
   auto dilCol = dilateRgba(colPx, TEX_NC, false);
-  stbi_image_free(raw);
 
   glf.ActiveTexture(GL_TEXTURE2);
   glBindTexture(GL_TEXTURE_2D_ARRAY, m_imgTex);
@@ -497,18 +502,53 @@ bool TextureBank::loadImageSdf(const std::string& path, int layer, std::string& 
   return true;
 }
 
-bool TextureBank::loadDecal(const std::string& path, int layer, std::string& errOut) {
+bool TextureBank::loadImageSdfFromMemory(const std::vector<uint8_t>& fileBytes, int layer, const std::string& origPath, std::string& errOut) {
+  if (layer < 0 || layer >= MAX_TEX_SLOTS || fileBytes.empty()) { errOut = "Invalid image slot/data."; return false; }
   int w = 0, h = 0, comp = 0;
-  uint8_t* raw = stbi_load(path.c_str(), &w, &h, &comp, 4);
-  if (!raw) { errOut = "Could not load decal image: " + path; return false; }
+  uint8_t* raw = stbi_load_from_memory(fileBytes.data(), (int)fileBytes.size(), &w, &h, &comp, 4);
+  if (!raw) { errOut = "Failed to decode image bytes."; return false; }
+  bool ok = uploadImageRaw(raw, w, h, layer, errOut);
+  stbi_image_free(raw);
+  if (ok) {
+    m_imgRawBytes[layer] = fileBytes;
+    m_imgPaths[layer] = origPath;
+  }
+  return ok;
+}
 
+bool TextureBank::loadImageSdf(const std::string& path, int layer, std::string& errOut) {
+  std::vector<uint8_t> bytes;
+  if (!readFileBytes(path, bytes)) { errOut = "Could not open image: " + path; return false; }
+  return loadImageSdfFromMemory(bytes, layer, path, errOut);
+}
+
+bool TextureBank::uploadDecalRaw(const uint8_t* raw, int w, int h, int layer) {
   auto colPx = resampleFit(raw, w, h, TEX_NC, 0);
   auto dilCol = dilateRgba(colPx, TEX_NC, true);
-  stbi_image_free(raw);
-
   glf.ActiveTexture(GL_TEXTURE4);
   glBindTexture(GL_TEXTURE_2D_ARRAY, m_decTex);
   glf.TexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, layer, TEX_NC, TEX_NC, 1, GL_RGBA, GL_UNSIGNED_BYTE, dilCol.data());
   glf.ActiveTexture(GL_TEXTURE0);
   return true;
+}
+
+bool TextureBank::loadDecalFromMemory(const std::vector<uint8_t>& fileBytes, int layer, const std::string& origPath, std::string& errOut) {
+  if (layer < BUILTIN_DEC_COUNT || layer >= TOTAL_DEC_SLOTS || fileBytes.empty()) { errOut = "Invalid custom decal slot."; return false; }
+  int w = 0, h = 0, comp = 0;
+  uint8_t* raw = stbi_load_from_memory(fileBytes.data(), (int)fileBytes.size(), &w, &h, &comp, 4);
+  if (!raw) { errOut = "Failed to decode decal bytes."; return false; }
+  bool ok = uploadDecalRaw(raw, w, h, layer);
+  stbi_image_free(raw);
+  if (ok) {
+    int ci = layer - BUILTIN_DEC_COUNT;
+    m_decRawBytes[ci] = fileBytes;
+    m_decPaths[ci] = origPath;
+  }
+  return ok;
+}
+
+bool TextureBank::loadDecal(const std::string& path, int layer, std::string& errOut) {
+  std::vector<uint8_t> bytes;
+  if (!readFileBytes(path, bytes)) { errOut = "Could not load decal image: " + path; return false; }
+  return loadDecalFromMemory(bytes, layer, path, errOut);
 }

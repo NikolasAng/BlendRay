@@ -203,6 +203,7 @@ struct SceneState {
 
   bool sceneDirty = true;
   bool renderDirty = true;
+  bool projectDirty = false;
   std::string statusMsg = "Ready";
 
   int allocId() { return nextUid++; }

@@ -6,6 +6,7 @@
 #include "textures.h"
 #include "renderer.h"
 #include "exporter.h"
+#include "project.h"
 #include "bench.h"
 #include "ui.h"
 #include "imgui.h"
@@ -14,6 +15,7 @@
 #include <cstdio>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <string>
 
 // Request discrete GPU (AMD RX 7600 / NVIDIA) on Windows hybrid graphics
@@ -34,6 +36,9 @@ int main(int argc, char** argv) {
   for (int i = 1; i < argc; i++) {
     if (std::strcmp(argv[i], "--bench") == 0) {
       return runBenchCli(argc, argv, getExeDir());
+    }
+    if (std::strcmp(argv[i], "--test-project") == 0) {
+      return runProjectTestCli(getExeDir());
     }
   }
 
@@ -121,13 +126,32 @@ int main(int argc, char** argv) {
   ui.fontRegular = fReg;
   ui.fontBold = fBold ? fBold : fReg;
   ui.fontMono = fMono ? fMono : fReg;
+  ui.recentCfgPath = getExeDir() + "/recent_files.txt";
+  ui.autosavePath = getExeDir() + "/autosave_recovery.blendray";
+  ui.recentFiles = loadRecentFiles(ui.recentCfgPath);
+  if (std::filesystem::exists(ui.autosavePath)) {
+    ui.showRecoveryPrompt = true;
+  }
+
+  std::string lastWinTitle;
+  double lastAutosaveTime = glfwGetTime();
 
   bool draggingCam = false;
   bool draggingPan = false;
   bool rightClickStart = false;
   double downX = 0, downY = 0, lastX = 0, lastY = 0;
 
-  while (!glfwWindowShouldClose(win)) {
+  while (!ui.allowForceClose) {
+    if (glfwWindowShouldClose(win)) {
+      if (state.projectDirty) {
+        glfwSetWindowShouldClose(win, GLFW_FALSE);
+        ui.pendingAction = 3;
+        ui.pendingOpenPath.clear();
+        ui.showUnsavedModal = true;
+      } else {
+        break;
+      }
+    }
     glfwPollEvents();
     int winW, winH;
     glfwGetFramebufferSize(win, &winW, &winH);
@@ -210,8 +234,12 @@ int main(int argc, char** argv) {
 
     // ---- Keyboard Shortcuts ----
     if (!io.WantCaptureKeyboard) {
-      if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false)) state.undo();
-      if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) state.redo();
+      if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_N, false)) ui.triggerNewProject = true;
+      if (io.KeyCtrl && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_O, false)) ui.triggerOpenProject = true;
+      if (io.KeyCtrl && io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_S, false)) ui.triggerSaveProjectAs = true;
+      else if (io.KeyCtrl && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_S, false)) ui.triggerSaveProject = true;
+      if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false)) { if (state.undo()) { state.projectDirty = true; ui.autosaveDirty = true; } }
+      if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) { if (state.redo()) { state.projectDirty = true; ui.autosaveDirty = true; } }
       if (ImGui::IsKeyPressed(ImGuiKey_W, false)) state.gizmoMode = 0;
       if (ImGui::IsKeyPressed(ImGuiKey_E, false)) state.gizmoMode = 1;
       if (ImGui::IsKeyPressed(ImGuiKey_R, false)) state.gizmoMode = 2;
@@ -233,6 +261,30 @@ int main(int argc, char** argv) {
       }
     }
 
+    // Track project dirty flag on scene mutations & periodic 60s autosave
+    if (state.sceneDirty) {
+      if (ui.suppressDirtyMark) ui.suppressDirtyMark = false;
+      else { state.projectDirty = true; ui.autosaveDirty = true; }
+    }
+    double nowSec = glfwGetTime();
+    if (state.projectDirty && ui.autosaveDirty && (nowSec - lastAutosaveTime) >= 60.0) {
+      std::string aErr;
+      if (saveProjectFile(ui.autosavePath, state, texBank, aErr)) ui.autosaveDirty = false;
+      lastAutosaveTime = nowSec;
+    }
+
+    // Update window title with filename + dirty '*' marker
+    {
+      std::string fname = ui.currentProjectPath.empty()
+        ? "Untitled"
+        : std::filesystem::path(ui.currentProjectPath).filename().string();
+      std::string title = "BlendRay — " + fname + (state.projectDirty ? " *" : "") + " — SDF Modeler & Path Tracer";
+      if (title != lastWinTitle) {
+        glfwSetWindowTitle(win, title.c_str());
+        lastWinTitle = title;
+      }
+    }
+
     // ---- Render Compute Path Tracer ----
     bool interacting = draggingCam || ui.gizmoDragging;
     renderer.render(state, texBank, winW, winH, panelOffX, interacting);
@@ -245,6 +297,8 @@ int main(int argc, char** argv) {
     glfwSwapBuffers(win);
   }
 
+  // Clean exit removes crash-recovery file
+  DeleteFileA(ui.autosavePath.c_str());
   texBank.shutdown();
   renderer.shutdown();
   ImGui_ImplOpenGL3_Shutdown();

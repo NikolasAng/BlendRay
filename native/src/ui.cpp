@@ -1,5 +1,6 @@
 #include "ui.h"
 #include "exporter.h"
+#include "project.h"
 #include "schematics.h"
 #include "imgui.h"
 #include <cstdio>
@@ -228,6 +229,74 @@ static void doExportMesh(SceneState& state, int fmt) {
     state.statusMsg = buf;
   } else {
     state.statusMsg = "Failed to write file.";
+  }
+}
+
+bool performProjectSave(UiContext& ui, SceneState& state, const TextureBank& texBank, bool saveAs) {
+  std::string path = ui.currentProjectPath;
+  if (saveAs || path.empty()) {
+    path = openSaveDialog("BlendRay Project (*.blendray)\0*.blendray\0JSON Files (*.json)\0*.json\0", "blendray", "untitled.blendray");
+    if (path.empty()) return false;
+  }
+  std::string err;
+  if (!saveProjectFile(path, state, texBank, err)) {
+    state.statusMsg = "Save failed: " + err;
+    return false;
+  }
+  ui.currentProjectPath = path;
+  state.projectDirty = false;
+  ui.autosaveDirty = false;
+  ui.suppressDirtyMark = true;
+  if (!ui.recentCfgPath.empty()) pushRecentFile(ui.recentCfgPath, path, ui.recentFiles);
+  state.statusMsg = "Saved project: " + path;
+  return true;
+}
+
+bool performProjectOpen(UiContext& ui, SceneState& state, TextureBank& texBank, const std::string& pathIn) {
+  std::string path = pathIn;
+  if (path.empty()) {
+    path = openLoadDialog("BlendRay Project (*.blendray;*.json)\0*.blendray;*.json\0All Files (*.*)\0*.*\0");
+    if (path.empty()) return false;
+  }
+  std::string err;
+  if (!loadProjectFile(path, state, texBank, err)) {
+    state.statusMsg = "Open failed: " + err;
+    return false;
+  }
+  applyRayFieldTheme(state.G.darkTheme);
+  ui.currentProjectPath = path;
+  state.projectDirty = false;
+  ui.autosaveDirty = false;
+  ui.suppressDirtyMark = true;
+  if (!ui.recentCfgPath.empty()) pushRecentFile(ui.recentCfgPath, path, ui.recentFiles);
+  state.statusMsg = err.empty() ? ("Loaded project: " + path) : err;
+  return true;
+}
+
+static void requestSceneTransition(UiContext& ui, SceneState& state, TextureBank& texBank, int action, const std::string& path = "") {
+  if (state.projectDirty) {
+    ui.pendingAction = action;
+    ui.pendingOpenPath = path;
+    ui.showUnsavedModal = true;
+    return;
+  }
+  if (action == 1) {
+    state.ops.clear(); state.selId = -1; state.nextUid = 1;
+    state.lastSnap.clear(); state.undoStack.clear(); state.redoStack.clear();
+    ui.currentProjectPath.clear();
+    state.projectDirty = false; ui.autosaveDirty = false; ui.suppressDirtyMark = true;
+    state.sceneDirty = state.renderDirty = true;
+    state.statusMsg = "New empty project.";
+  } else if (action == 2 || action == 4) {
+    performProjectOpen(ui, state, texBank, path);
+  } else if (action >= 5 && action <= 9) {
+    if (action == 5) state.loadPresetTokamak();
+    else if (action == 6) state.loadPresetBug();
+    else if (action == 7) state.loadPresetCube();
+    else if (action == 8) state.loadPresetGlass();
+    else state.loadPresetArch();
+    ui.currentProjectPath.clear();
+    state.projectDirty = false; ui.autosaveDirty = false; ui.suppressDirtyMark = true;
   }
 }
 
@@ -1029,6 +1098,11 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
     }
   }
 
+  if (ui.triggerNewProject) { ui.triggerNewProject = false; requestSceneTransition(ui, state, texBank, 1); }
+  if (ui.triggerOpenProject) { ui.triggerOpenProject = false; requestSceneTransition(ui, state, texBank, 2); }
+  if (ui.triggerSaveProject) { ui.triggerSaveProject = false; performProjectSave(ui, state, texBank, false); }
+  if (ui.triggerSaveProjectAs) { ui.triggerSaveProjectAs = false; performProjectSave(ui, state, texBank, true); }
+
   // ---- Top Menu Bar ----
   if (ImGui::BeginMainMenuBar()) {
     topH = ImGui::GetWindowHeight();
@@ -1046,11 +1120,25 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
     ImGui::SameLine(0, 12);
 
     if (ImGui::BeginMenu("File")) {
-      if (ImGui::MenuItem("New: Tokamak Fusion Core")) state.loadPresetTokamak();
-      if (ImGui::MenuItem("New: Sculpted Bug Character")) state.loadPresetBug();
-      if (ImGui::MenuItem("New: CSG Cube")) state.loadPresetCube();
-      if (ImGui::MenuItem("New: Studio Glass & Neon")) state.loadPresetGlass();
-      if (ImGui::MenuItem("New: Architectural Arch")) state.loadPresetArch();
+      if (ImGui::MenuItem("New Project", "Ctrl+N")) requestSceneTransition(ui, state, texBank, 1);
+      if (ImGui::MenuItem("Open Project...", "Ctrl+O")) requestSceneTransition(ui, state, texBank, 2);
+      if (ImGui::MenuItem("Save Project", "Ctrl+S")) performProjectSave(ui, state, texBank, false);
+      if (ImGui::MenuItem("Save Project As...", "Ctrl+Shift+S")) performProjectSave(ui, state, texBank, true);
+      if (ImGui::BeginMenu("Recent Files", !ui.recentFiles.empty())) {
+        for (const auto& rf : ui.recentFiles) {
+          if (ImGui::MenuItem(rf.c_str())) requestSceneTransition(ui, state, texBank, 4, rf);
+        }
+        ImGui::EndMenu();
+      }
+      ImGui::Separator();
+      if (ImGui::BeginMenu("New Preset")) {
+        if (ImGui::MenuItem("Tokamak Fusion Core")) requestSceneTransition(ui, state, texBank, 5);
+        if (ImGui::MenuItem("Sculpted Bug Character")) requestSceneTransition(ui, state, texBank, 6);
+        if (ImGui::MenuItem("CSG Cube")) requestSceneTransition(ui, state, texBank, 7);
+        if (ImGui::MenuItem("Studio Glass & Neon")) requestSceneTransition(ui, state, texBank, 8);
+        if (ImGui::MenuItem("Architectural Arch")) requestSceneTransition(ui, state, texBank, 9);
+        ImGui::EndMenu();
+      }
       ImGui::Separator();
       if (ImGui::MenuItem("Add 3D Text Shape")) addTextShape(state, texBank);
       if (ImGui::MenuItem("Import Transparent PNG (Extrude 3D)...")) importPngShape(state, texBank);
@@ -1758,6 +1846,74 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
   ImGui::TextDisabled("%s", state.statusMsg.c_str());
   ImGui::End();
   ImGui::PopStyleVar();
+
+  // ---- Unsaved Changes Confirmation Modal ----
+  if (ui.showUnsavedModal) {
+    ImGui::OpenPopup("Unsaved Changes##unsaved_modal");
+    ui.showUnsavedModal = false;
+  }
+  if (ImGui::BeginPopupModal("Unsaved Changes##unsaved_modal", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    ImGui::Text("Your project has unsaved changes. Save before continuing?");
+    ImGui::Spacing();
+    auto execPending = [&]() {
+      int act = ui.pendingAction;
+      std::string path = ui.pendingOpenPath;
+      ui.pendingAction = 0;
+      ui.pendingOpenPath.clear();
+      if (act == 3) { ui.allowForceClose = true; return; }
+      state.projectDirty = false;
+      requestSceneTransition(ui, state, texBank, act, path);
+    };
+    if (ImGui::Button("Save", ImVec2(100, 0))) {
+      if (performProjectSave(ui, state, texBank, false)) {
+        ImGui::CloseCurrentPopup();
+        execPending();
+      }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Don't Save", ImVec2(100, 0))) {
+      ImGui::CloseCurrentPopup();
+      execPending();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel", ImVec2(90, 0))) {
+      ui.pendingAction = 0;
+      ui.pendingOpenPath.clear();
+      ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+  }
+
+  // ---- Crash / Autosave Recovery Prompt ----
+  if (ui.showRecoveryPrompt) {
+    ImGui::OpenPopup("Recover Autosave##recovery_modal");
+    ui.showRecoveryPrompt = false;
+  }
+  if (ImGui::BeginPopupModal("Recover Autosave##recovery_modal", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    ImGui::Text("An autosave recovery file was found from a previous session.");
+    ImGui::TextDisabled("%s", ui.autosavePath.c_str());
+    ImGui::Spacing();
+    if (ImGui::Button("Recover Project", ImVec2(140, 0))) {
+      std::string err;
+      if (loadProjectFile(ui.autosavePath, state, texBank, err)) {
+        applyRayFieldTheme(state.G.darkTheme);
+        ui.currentProjectPath.clear();
+        state.projectDirty = true;
+        ui.autosaveDirty = false;
+        ui.suppressDirtyMark = true;
+        state.statusMsg = "Recovered autosave project.";
+      } else {
+        state.statusMsg = "Recovery failed: " + err;
+      }
+      ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Discard", ImVec2(100, 0))) {
+      DeleteFileA(ui.autosavePath.c_str());
+      ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+  }
 
   // ---- GPU Driver Reset Recovery Modal ----
   if (renderer.gpuResetOccurred()) {

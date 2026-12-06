@@ -9,6 +9,8 @@ All notable changes to BlendRay are documented in this file.
 ### Added
 - Driver-reset safety: in-process `--watchdog` thread (default `120 s`) in `--bench`, `GLFW_LOSE_CONTEXT_ON_RESET` context creation with fallback, `glGetGraphicsResetStatus` check after dispatches, and in-app GPU reset recovery modal (`Restart Renderer`).
 ### Added
+- Versioned `.blendray` project save/load (`project.h/.cpp`, `schema_version: 1` with migration hook) preserving all strokes, groups, materials, environment, camera, settings, and embedded/relative image & text sources (rebuilding EDT textures on load).
+- Atomic project writes (temp file + `MoveFileExA`), 60-second autosave recovery (`autosave_recovery.blendray`), unsaved-changes confirmation dialog, dirty `*` window title marker, recent files menu, `Ctrl+N`/`Ctrl+O`/`Ctrl+S`/`Ctrl+Shift+S`, and `--test-project` round-trip test.
 - Headless `--bench` CLI harness (`--no-tile`, `--budget`, `--out`, `--ref`, `--tol`, `--json`) with offscreen FBO rendering, GPU `GL_TIME_ELAPSED` timer queries, deterministic 300-stroke stress scene (`stress300`), and PNG MAD regression comparison.
 - Time-budgeted adaptive tiling (`250 ms` default, `500 ms` hard max, conservative `8x8` initial grid with hysteresis) applied to both Render mode (including sample 0) and Model mode with `glFinish()` per tile.
 

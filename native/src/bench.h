@@ -14,3 +14,6 @@ bool comparePngMad(const std::string& imgA, const std::string& imgB, double& out
 
 // CLI entrypoint for: BlendRay.exe --bench <scene> <WxH> <samples> [--out <png>] [--ref <ref.png>] [--tol <mad>] [--json <path>]
 int runBenchCli(int argc, char** argv, const std::string& exeDir);
+
+// CLI test verifying save -> load -> save byte identity AND identical render output (MAD == 0.0).
+int runProjectTestCli(const std::string& exeDir);

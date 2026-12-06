@@ -56,7 +56,26 @@ struct UiContext {
   bool openViewportMenu = false;
   bool ctxHitShape = false;
   Vec3 ctxDropPos = {0, 0, 0};
+
+  // Project save/load & autosave state
+  std::string currentProjectPath;
+  std::string recentCfgPath;
+  std::string autosavePath;
+  std::vector<std::string> recentFiles;
+  bool suppressDirtyMark = true;
+  bool autosaveDirty = false;
+  bool allowForceClose = false;
+  bool showUnsavedModal = false;
+  bool showRecoveryPrompt = false;
+  int pendingAction = 0; // 0=none, 1=new, 2=open, 3=quit, 4=openRecent, 5..9=preset
+  std::string pendingOpenPath;
+  bool triggerNewProject = false;
+  bool triggerOpenProject = false;
+  bool triggerSaveProject = false;
+  bool triggerSaveProjectAs = false;
 };
 
 void applyRayFieldTheme(bool dark);
+bool performProjectSave(UiContext& ui, SceneState& state, const TextureBank& texBank, bool saveAs);
+bool performProjectOpen(UiContext& ui, SceneState& state, TextureBank& texBank, const std::string& path);
 void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer, TextureBank& texBank, int winW, int winH, float panelOffX, float fps);

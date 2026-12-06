@@ -59,6 +59,7 @@ add_executable(BlendRay
   src/textures.cpp
   src/exporter.cpp
   src/schematics.cpp
+  src/project.cpp
   src/bench.cpp
   src/ui.cpp
 )

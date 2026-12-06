@@ -2,6 +2,7 @@
 #include "gl_loader.h"
 #include "renderer.h"
 #include "schematics.h"
+#include "project.h"
 #include "stb_image.h"
 #include <algorithm>
 #include <atomic>
@@ -158,6 +159,12 @@ bool loadBenchScene(const std::string& sceneArg, SceneState& state, TextureBank&
   if (sceneArg == "tokamak") {
     state.loadPresetTokamak();
     return true;
+  }
+  if (sceneArg.size() > 9 && sceneArg.substr(sceneArg.size() - 9) == ".blendray") {
+    return loadProjectFile(sceneArg, state, texBank, errOut);
+  }
+  if (fs::exists(sceneArg)) {
+    return loadProjectFile(sceneArg, state, texBank, errOut);
   }
   errOut = "Unknown bench scene: " + sceneArg;
   return false;
@@ -489,4 +496,86 @@ int runBenchCli(int argc, char** argv, const std::string& exeDir) {
     return 1;
   }
   return refOk ? 0 : 2;
+}
+
+int runProjectTestCli(const std::string& exeDir) {
+  if (!glfwInit()) return 1;
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 6);
+  glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+  glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+  GLFWwindow* win = glfwCreateWindow(64, 64, "BlendRay Project Test", nullptr, nullptr);
+  if (!win) { glfwTerminate(); return 1; }
+  glfwMakeContextCurrent(win);
+  if (!loadGL46()) { glfwDestroyWindow(win); glfwTerminate(); return 1; }
+
+  ComputeRenderer renderer;
+  std::string err;
+  if (!renderer.init(exeDir + "/shaders", err)) { glfwDestroyWindow(win); glfwTerminate(); return 1; }
+  TextureBank texA; texA.init();
+
+  // Build complex test scene: Bed schematic + 3D Text + custom built-in texture + camera
+  SceneState src;
+  spawnSchematic(src, 4, {0.25f, 0.0f, -0.15f});
+  {
+    int slot = texA.findFreeImgSlot(src.ops);
+    if (slot >= 0) {
+      texA.renderTextSdf("BLENDRAY", 1, slot, err);
+      Shape t = src.mk("Hero Text", SHAPE_TEXT);
+      t.imgSlot = slot; t.textStr = "BLENDRAY"; t.fontIdx = 1;
+      t.pos = {0.0f, 0.72f, 0.4f}; t.rot = {0, 15.0f, 0}; t.size = {0.9f, 0.5f, 0.10f};
+      t.col = SceneState::hexCol(0xe59a4a); t.metallic = 0.7f; t.roughness = 0.22f;
+      src.ops.push_back(t);
+    }
+  }
+  src.cam = {0.55f, 0.28f, 4.8f, {0.1f, -0.2f, 0.0f}};
+  src.G.modelMode = false;
+  src.G.bounces = 4;
+  src.G.renderScale = 1.0f;
+
+  fs::create_directories("bench/output");
+  std::string pathA = "bench/output/test_proj_A.blendray";
+  std::string pathB = "bench/output/test_proj_B.blendray";
+  std::string pngA  = "bench/output/test_proj_A.png";
+  std::string pngB  = "bench/output/test_proj_B.png";
+
+  if (!saveProjectFile(pathA, src, texA, err)) { std::fprintf(stderr, "save A failed: %s\n", err.c_str()); return 1; }
+
+  // Render original scene (640x360, 4 samples)
+  auto renderQuick = [&](SceneState& st, TextureBank& tb, const std::string& png) {
+    renderer.resetAccum();
+    st.sceneDirty = st.renderDirty = true;
+    for (int s = 0; s < 4; s++) {
+      int start = renderer.frameCount();
+      while (renderer.frameCount() == start) renderer.render(st, tb, 640, 360, 0.0f, false, false);
+    }
+    renderer.renderAccumToPng(png, false);
+  };
+  renderQuick(src, texA, pngA);
+
+  // Fresh state + fresh TextureBank -> Load A -> Save B
+  TextureBank texB; texB.init();
+  SceneState dst;
+  if (!loadProjectFile(pathA, dst, texB, err)) { std::fprintf(stderr, "load A failed: %s\n", err.c_str()); return 1; }
+  if (!saveProjectFile(pathB, dst, texB, err)) { std::fprintf(stderr, "save B failed: %s\n", err.c_str()); return 1; }
+
+  auto readBytes = [](const std::string& p) {
+    std::ifstream f(p, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  };
+  std::string strA = readBytes(pathA), strB = readBytes(pathB);
+  bool bytesEqual = (strA == strB && !strA.empty());
+
+  renderQuick(dst, texB, pngB);
+  double mad = 999.0;
+  comparePngMad(pngA, pngB, mad, err);
+
+  std::printf("PROJECT_ROUNDTRIP bytesEqual=%s size=%zu mad=%.4f\n",
+              bytesEqual ? "true" : "false", strA.size(), mad);
+
+  texA.shutdown(); texB.shutdown();
+  renderer.shutdown();
+  glfwDestroyWindow(win);
+  glfwTerminate();
+  return (bytesEqual && mad <= 0.0001) ? 0 : 1;
 }
