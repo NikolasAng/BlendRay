@@ -624,9 +624,10 @@ static void drawGizmosAndViewCube(UiContext& ui, SceneState& state, int winW, in
   ImDrawList* dl = ImGui::GetBackgroundDrawList();
   ImGuiIO& io = ImGui::GetIO();
 
-  // ---- Wireframe 3D ViewCube (bottom-right of center viewport, just like MagicaCSG!) ----
+  // ---- Wireframe 3D ViewCube (bottom-right of center viewport, DPI-scaled) ----
   {
-    const float cx = vpRightX - 52.0f, cy = vpBottomY - 52.0f, sc = 22.0f;
+    const float sc = 22.0f * ui.uiScale;
+    const float cx = vpRightX - 52.0f * ui.uiScale, cy = vpBottomY - 52.0f * ui.uiScale;
     static const Vec3 VERTS[8] = {
       {-1,-1, 1},{ 1,-1, 1},{ 1, 1, 1},{-1, 1, 1},
       {-1,-1,-1},{ 1,-1,-1},{ 1, 1,-1},{-1, 1,-1}
@@ -1041,11 +1042,15 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
   float topH = ImGui::GetFrameHeight() + 6.0f;
   float statusH = ImGui::GetFrameHeight() + 12.0f;
 
-  // 4-Column MagicaCSG Docked Dimensions (dynamically resizable via splitters!)
-  const float sceneW  = ui.showInspector ? ui.sceneW  : 0.0f;
-  const float strokeW = ui.showInspector ? ui.strokeW : 0.0f;
-  const float gizmoW  = ui.showInspector ? ui.gizmoW  : 0.0f;
-  const float matterW = ui.showInspector ? ui.matterW : 0.0f;
+  // 4-Column MagicaCSG Docked Dimensions (dynamically resizable + DPI-resilient!)
+  const float minSideW = 130.0f * ui.uiScale;
+  const float maxTotalSide = std::max(0.0f, disp.x - 280.0f * ui.uiScale);
+  float reqSide = ui.sceneW + ui.strokeW + ui.gizmoW + ui.matterW;
+  float fitK = (ui.showInspector && reqSide > maxTotalSide && reqSide > 1.0f) ? (maxTotalSide / reqSide) : 1.0f;
+  const float sceneW  = ui.showInspector ? std::max(minSideW * 0.85f, ui.sceneW  * fitK) : 0.0f;
+  const float strokeW = ui.showInspector ? std::max(minSideW, ui.strokeW * fitK) : 0.0f;
+  const float gizmoW  = ui.showInspector ? std::max(minSideW, ui.gizmoW  * fitK) : 0.0f;
+  const float matterW = ui.showInspector ? std::max(minSideW, ui.matterW * fitK) : 0.0f;
   const float leftW   = sceneW + strokeW;
   const float rightW  = gizmoW + matterW;
   const float panelH  = disp.y - topH;
@@ -1182,29 +1187,50 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       ImGui::EndMenu();
     }
 
-    // Center brand title
-    float cx = (disp.x - 115.0f) * 0.5f;
-    if (cx > ImGui::GetCursorPosX()) ImGui::SetCursorPosX(cx);
-    if (texBank.logoTex()) {
-      ImGui::Image((ImTextureID)(intptr_t)texBank.logoTex(), ImVec2(18, 18));
-      ImGui::SameLine(0, 6);
-    }
-    if (ui.fontBold) ImGui::PushFont(ui.fontBold);
-    ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.30f, 1.0f), "BLENDRAY");
-    if (ui.fontBold) ImGui::PopFont();
+    // Center brand title & Right quick icons (fully computed from ImGuiStyle + CalcTextSize; never clips at any DPI/resolution!)
+    const ImGuiStyle& st = ImGui::GetStyle();
+    float iconPx = std::round(15.0f * ui.uiScale);
+    float logoPx = std::round(18.0f * ui.uiScale);
+    float iconBtnW = texBank.iconTex() ? (iconPx + st.FramePadding.x * 2.0f) : (iconPx + 8.0f);
+    float setBtnW = ImGui::CalcTextSize("Settings").x + st.FramePadding.x * 2.0f;
+    float expBtnW = ImGui::CalcTextSize("Export").x + st.FramePadding.x * 2.0f;
+    float rightGroupW = iconBtnW * 2.0f + 3.0f + 6.0f + setBtnW + 4.0f + expBtnW + st.WindowPadding.x + 6.0f;
 
-    // Right quick icons
-    float rx = disp.x - 220.0f;
-    if (rx > ImGui::GetCursorPosX()) ImGui::SetCursorPosX(rx);
-    if (iconButton(texBank, "##t_undo", 30, 15, false, "Undo (Ctrl+Z)")) state.undo();
+    if (ui.fontBold) ImGui::PushFont(ui.fontBold);
+    float brandTextW = ImGui::CalcTextSize("BLENDRAY").x;
+    if (ui.fontBold) ImGui::PopFont();
+    float brandTotalW = (texBank.logoTex() ? (logoPx + 6.0f) : 0.0f) + brandTextW;
+
+    float leftEndX = ImGui::GetCursorPosX();
+    float maxBrandStart = disp.x - rightGroupW - brandTotalW - 10.0f;
+    float cx = std::min(std::max(leftEndX + 8.0f, (disp.x - brandTotalW) * 0.5f), maxBrandStart);
+    if (cx > leftEndX) {
+      ImGui::SetCursorPosX(cx);
+      if (texBank.logoTex()) {
+        ImGui::Image((ImTextureID)(intptr_t)texBank.logoTex(), ImVec2(logoPx, logoPx));
+        ImGui::SameLine(0, 6);
+      }
+      if (ui.fontBold) ImGui::PushFont(ui.fontBold);
+      ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.30f, 1.0f), "BLENDRAY");
+      if (ui.fontBold) ImGui::PopFont();
+      ui.lastBrandMaxX = ImGui::GetItemRectMax().x;
+    } else {
+      ui.lastBrandMaxX = leftEndX;
+    }
+
+    float rx = std::max(ImGui::GetCursorPosX() + 8.0f, disp.x - rightGroupW);
+    ui.lastRightGroupMinX = rx;
+    ImGui::SetCursorPosX(rx);
+    if (iconButton(texBank, "##t_undo", 30, iconPx, false, "Undo (Ctrl+Z)")) { if (state.undo()) { state.projectDirty = true; ui.autosaveDirty = true; } }
     ImGui::SameLine(0, 3);
-    if (iconButton(texBank, "##t_redo", 31, 15, false, "Redo (Ctrl+Y)")) state.redo();
+    if (iconButton(texBank, "##t_redo", 31, iconPx, false, "Redo (Ctrl+Y)")) { if (state.redo()) { state.projectDirty = true; ui.autosaveDirty = true; } }
     ImGui::SameLine(0, 6);
     if (ImGui::SmallButton("Settings")) ui.showSettings = true;
     ImGui::SameLine(0, 4);
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.90f, 0.60f, 0.29f, 1.0f));
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.08f, 0.08f, 0.08f, 1.0f));
     if (ImGui::SmallButton("Export")) doExportMesh(state, 2);
+    ui.lastExportMaxX = ImGui::GetItemRectMax().x;
     ImGui::PopStyleColor(2);
     ImGui::EndMainMenuBar();
   }

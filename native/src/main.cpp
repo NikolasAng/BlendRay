@@ -40,6 +40,9 @@ int main(int argc, char** argv) {
     if (std::strcmp(argv[i], "--test-project") == 0) {
       return runProjectTestCli(getExeDir());
     }
+    if (std::strcmp(argv[i], "--test-ui-dpi") == 0) {
+      return runUiDpiTestCli();
+    }
   }
 
   if (!glfwInit()) {
@@ -126,6 +129,14 @@ int main(int argc, char** argv) {
   ui.fontRegular = fReg;
   ui.fontBold = fBold ? fBold : fReg;
   ui.fontMono = fMono ? fMono : fReg;
+  ui.uiScale = uiScale;
+  {
+    float pScale = std::min(1.5f, uiScale);
+    ui.sceneW  *= pScale;
+    ui.strokeW *= pScale;
+    ui.gizmoW  *= pScale;
+    ui.matterW *= pScale;
+  }
   ui.recentCfgPath = getExeDir() + "/recent_files.txt";
   ui.autosavePath = getExeDir() + "/autosave_recovery.blendray";
   ui.recentFiles = loadRecentFiles(ui.recentCfgPath);

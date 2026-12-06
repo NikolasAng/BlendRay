@@ -17,3 +17,6 @@ int runBenchCli(int argc, char** argv, const std::string& exeDir);
 
 // CLI test verifying save -> load -> save byte identity AND identical render output (MAD == 0.0).
 int runProjectTestCli(const std::string& exeDir);
+
+// CLI test verifying top-bar layout & Export button bounds across resolutions and DPI scales.
+int runUiDpiTestCli();

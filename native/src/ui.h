@@ -10,17 +10,23 @@ struct UiContext {
   bool showSettings = false;
   int settingsTab = 0;
 
-  // Typography hierarchy
+  // Typography & HiDPI scale
   ImFont* fontRegular = nullptr;
   ImFont* fontBold    = nullptr;
   ImFont* fontMono    = nullptr;
+  float uiScale       = 1.0f;
 
-  // Resizable 4-column studio panel widths
+  // Resizable 4-column studio panel widths (base pixels, scaled via applyUiScale)
   float sceneW  = 200.0f;
   float strokeW = 225.0f;
   float gizmoW  = 220.0f;
   float matterW = 235.0f;
   int activeSplitter = -1; // 0: Scene|Stroke, 1: Stroke|VP, 2: VP|Gizmo, 3: Gizmo|Matter
+
+  // Layout test telemetry (verified by --test-ui-dpi)
+  float lastBrandMaxX      = 0.0f;
+  float lastRightGroupMinX = 0.0f;
+  float lastExportMaxX     = 0.0f;
 
   // Gizmo drag state
   bool gizmoDragging = false;

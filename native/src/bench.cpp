@@ -3,7 +3,10 @@
 #include "renderer.h"
 #include "schematics.h"
 #include "project.h"
+#include "ui.h"
+#include "imgui.h"
 #include "stb_image.h"
+#include <windows.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -589,4 +592,91 @@ int runProjectTestCli(const std::string& exeDir) {
   glfwDestroyWindow(win);
   glfwTerminate();
   return (bytesEqual && mad <= 0.0001) ? 0 : 1;
+}
+
+int runUiDpiTestCli() {
+  char buf[MAX_PATH] = {};
+  GetModuleFileNameA(nullptr, buf, MAX_PATH);
+  std::string exeS(buf);
+  size_t pos = exeS.find_last_of("\\/");
+  std::string exeDir = (pos != std::string::npos) ? exeS.substr(0, pos) : ".";
+
+  if (!glfwInit()) return 1;
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 6);
+  glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+  glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+  GLFWwindow* win = glfwCreateWindow(64, 64, "BlendRay UI DPI Test", nullptr, nullptr);
+  if (!win) { glfwTerminate(); return 1; }
+  glfwMakeContextCurrent(win);
+  if (!loadGL46()) { glfwDestroyWindow(win); glfwTerminate(); return 1; }
+
+  ComputeRenderer renderer;
+  std::string err;
+  if (!renderer.init(exeDir + "/shaders", err)) { glfwDestroyWindow(win); glfwTerminate(); return 1; }
+  TextureBank texBank;
+  texBank.init();
+  texBank.loadIconSheet(exeDir + "/assets/buttons1.png");
+  texBank.loadSliderSheet(exeDir + "/assets/sliders_sheet.png");
+  texBank.loadLogo(exeDir + "/assets/blendray_logo.png", win);
+
+  struct Case { int w, h; float scale; };
+  const Case cases[] = {
+    {1920, 1080, 1.0f}, {1920, 1080, 1.5f}, {1920, 1080, 2.0f},
+    {2560, 1440, 1.0f}, {2560, 1440, 1.5f}, {2560, 1440, 2.0f},
+  };
+
+  bool allOk = true;
+  for (const Case& c : cases) {
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2((float)c.w, (float)c.h);
+    io.DeltaTime = 1.0f / 60.0f;
+
+    float fontPx = std::round(16.0f * c.scale);
+    ImFont* fReg = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", fontPx);
+    if (!fReg) { io.Fonts->AddFontDefault(); io.FontGlobalScale = 1.3f * c.scale; }
+    ImFont* fBold = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\seguisb.ttf", std::round(15.5f * c.scale));
+    ImFont* fMono = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\consola.ttf", std::round(14.0f * c.scale));
+    unsigned char* px = nullptr; int tw = 0, th = 0;
+    io.Fonts->GetTexDataAsRGBA32(&px, &tw, &th);
+    io.Fonts->SetTexID((ImTextureID)(intptr_t)1);
+
+    applyRayFieldTheme(true);
+    ImGui::GetStyle().ScaleAllSizes(c.scale);
+
+    SceneState state;
+    state.loadPresetTokamak();
+    UiContext ui;
+    ui.fontRegular = fReg;
+    ui.fontBold = fBold ? fBold : fReg;
+    ui.fontMono = fMono ? fMono : fReg;
+    ui.uiScale = c.scale;
+    float pScale = std::min(1.5f, c.scale);
+    ui.sceneW *= pScale; ui.strokeW *= pScale; ui.gizmoW *= pScale; ui.matterW *= pScale;
+
+    for (int f = 0; f < 2; f++) {
+      ImGui::NewFrame();
+      float panelOffX = ((ui.sceneW + ui.strokeW) - (ui.gizmoW + ui.matterW)) * 0.5f;
+      drawRayFieldUI(ui, state, renderer, texBank, c.w, c.h, panelOffX, 60.0f);
+      ImGui::Render();
+    }
+
+    bool fitOk = (ui.lastExportMaxX <= (float)c.w + 0.5f) &&
+                 (ui.lastRightGroupMinX > ui.lastBrandMaxX - 0.5f) &&
+                 (ui.lastExportMaxX > ui.lastRightGroupMinX);
+    if (!fitOk) allOk = false;
+    std::printf("UI_DPI_%s %dx%d scale=%.2f brandMaxX=%.1f rightMinX=%.1f exportMaxX=%.1f\n",
+                fitOk ? "PASS" : "FAIL", c.w, c.h, c.scale,
+                ui.lastBrandMaxX, ui.lastRightGroupMinX, ui.lastExportMaxX);
+
+    ImGui::DestroyContext();
+  }
+
+  texBank.shutdown();
+  renderer.shutdown();
+  glfwDestroyWindow(win);
+  glfwTerminate();
+  return allOk ? 0 : 1;
 }
