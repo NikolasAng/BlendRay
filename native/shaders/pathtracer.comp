@@ -47,6 +47,11 @@ uniform vec3 uPtPos, uPtCol;
 uniform float uPtI;
 
 uint st;
+uint pcgHash(uint v) {
+  uint s = v * 747796405u + 2891336053u;
+  uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+  return (w >> 22u) ^ w;
+}
 uint pcg() {
   st = st * 747796405u + 2891336053u;
   uint w = ((st >> ((st >> 28u) + 4u)) ^ st) * 277803737u;
@@ -690,7 +695,7 @@ void main() {
   }
   if (px.x >= int(uRes.x) || px.y >= int(uRes.y)) return;
 
-  st = uint(px.x) + uint(px.y) * uint(uRes.x) + uint(uF) * uint(uRes.x * uRes.y) + 17u;
+  st = pcgHash(uint(px.x) ^ pcgHash(uint(px.y) ^ pcgHash(uint(uF) + 17u)));
   pcg(); pcg();
 
   vec3 fw = normalize(uTarget - uCam);
