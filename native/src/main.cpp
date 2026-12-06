@@ -240,6 +240,21 @@ int main(int argc, char** argv) {
       else if (io.KeyCtrl && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_S, false)) ui.triggerSaveProject = true;
       if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Z, false)) { if (state.undo()) { state.projectDirty = true; ui.autosaveDirty = true; } }
       if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y, false)) { if (state.redo()) { state.projectDirty = true; ui.autosaveDirty = true; } }
+      if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D, false) && state.selected()) {
+        int idx = state.selectedIndex();
+        if (idx >= 0 && (int)state.ops.size() < MAX_GPU_SHAPES) {
+          Shape cp = state.ops[idx];
+          cp.id = state.allocId();
+          cp.name += " Copy";
+          cp.pos.x += 0.25f;
+          state.ops.insert(state.ops.begin() + idx + 1, cp);
+          state.selId = cp.id;
+          state.commitUndo();
+          state.sceneDirty = state.renderDirty = state.projectDirty = true;
+          ui.autosaveDirty = true;
+          state.statusMsg = "Duplicated stroke.";
+        }
+      }
       if (ImGui::IsKeyPressed(ImGuiKey_W, false)) state.gizmoMode = 0;
       if (ImGui::IsKeyPressed(ImGuiKey_E, false)) state.gizmoMode = 1;
       if (ImGui::IsKeyPressed(ImGuiKey_R, false)) state.gizmoMode = 2;

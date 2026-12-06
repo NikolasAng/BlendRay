@@ -4,6 +4,7 @@ All notable changes to BlendRay are documented in this file.
 
 ## [Unreleased]
 ### Fixed
+- Wired `Ctrl+D` keyboard shortcut in `main.cpp` to duplicate the selected stroke.
 - Added `Round` (`rnd`) bevel radius support to `SHAPE_CYLINDER` on both GPU (`pathtracer.comp`) and CPU (`exporter.cpp`).
 - Removed artificial `min(2, bounces)` cap on stationary sample 0 in Render mode (`renderer.cpp`).
 - Eliminated 32-bit PCG seed overflow at high sample counts via 3-way hash mixing (`pathtracer.comp`).
