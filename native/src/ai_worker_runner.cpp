@@ -146,6 +146,11 @@ void AiWorkerRunner::detectEnvironment(const std::string& exeDir) {
   }
 
   if (e.workerFound) {
+    fs::path setupPs1 = fs::path(e.workerDir) / "setup_venv.ps1";
+    if (fs::exists(setupPs1, ec)) {
+      e.setupScriptFound = true;
+      e.setupScriptPath = fs::weakly_canonical(setupPs1, ec).string();
+    }
     fs::path venvPy = fs::path(e.workerDir) / ".venv" / "Scripts" / "python.exe";
     if (fs::exists(venvPy, ec)) {
       e.venvPythonFound = true;
@@ -207,42 +212,29 @@ std::string AiWorkerRunner::lastError() const {
   return m_lastError;
 }
 
-bool AiWorkerRunner::startGeneration(const std::string& imagePath,
-                                     const std::string& outGlbPath,
-                                     bool useCuda,
-                                     bool removeBg,
-                                     int mcResolution) {
+bool AiWorkerRunner::launchAsyncCommand(const std::string& cmd,
+                                        const std::string& workDir,
+                                        const std::string& initialStatus,
+                                        bool isSetup,
+                                        const std::string& expectedOutFile) {
   if (m_running.load()) return false;
-  if (!m_env.workerFound || m_env.pythonExePath.empty() || !m_env.depsReady) {
-    std::lock_guard<std::mutex> lk(m_mtx);
-    m_lastError = "TripoSR environment incomplete (" +
-                  (m_env.missingDepsNote.empty() ? "run plugins/ai_worker/setup_venv.ps1" : m_env.missingDepsNote) +
-                  "). See plugins/ai_worker/README.md.";
-    return false;
-  }
   if (m_thread.joinable()) m_thread.join();
 
   m_cancelRequested.store(false);
   m_running.store(true);
+  m_runningSetup.store(isSetup);
   m_startMs = steadyNowMs();
   {
     std::lock_guard<std::mutex> lk(m_mtx);
-    m_status = "Starting TripoSR worker...";
+    m_status = initialStatus;
     m_lastError.clear();
     m_completedGlb.clear();
     m_finishedPending = false;
     m_finishedOk = false;
+    m_lastWasSetup = isSetup;
   }
 
-  std::string cmd = quoteArg(m_env.pythonExePath) + " " + quoteArg(m_env.workerPyPath) +
-                    " --image " + quoteArg(imagePath) +
-                    " --out " + quoteArg(outGlbPath) +
-                    " --device " + (useCuda ? "cuda" : "cpu") +
-                    " --mc-resolution " + std::to_string(mcResolution);
-  if (!removeBg) cmd += " --no-remove-bg";
-  std::string workDir = m_env.workerDir;
-
-  m_thread = std::thread([this, cmd, workDir, outGlbPath]() {
+  m_thread = std::thread([this, cmd, workDir, isSetup, expectedOutFile]() {
     SECURITY_ATTRIBUTES sa{};
     sa.nLength = sizeof(sa);
     sa.bInheritHandle = TRUE;
@@ -259,11 +251,19 @@ bool AiWorkerRunner::startGeneration(const std::string& imagePath,
       m_status = "Failed";
       m_finishedOk = false;
       m_finishedPending = true;
+      m_runningSetup.store(false);
       m_running.store(false);
       return;
     }
     SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
     SetHandleInformation(errRead, HANDLE_FLAG_INHERIT, 0);
+
+    HANDLE job = CreateJobObjectA(nullptr, nullptr);
+    if (job) {
+      JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
+      jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+      SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
+    }
 
     STARTUPINFOA si{};
     si.cb = sizeof(si);
@@ -277,26 +277,32 @@ bool AiWorkerRunner::startGeneration(const std::string& imagePath,
     std::string mutableCmd = cmd;
     BOOL ok = CreateProcessA(
       nullptr, mutableCmd.data(), nullptr, nullptr, TRUE,
-      CREATE_NO_WINDOW, nullptr, workDir.c_str(), &si, &pi
+      CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, workDir.c_str(), &si, &pi
     );
     CloseHandle(outWrite);
     CloseHandle(errWrite);
 
     if (!ok) {
+      if (job) CloseHandle(job);
       CloseHandle(outRead);
       CloseHandle(errRead);
       std::lock_guard<std::mutex> lk(m_mtx);
-      m_lastError = "Failed to launch Python worker process.";
+      m_lastError = isSetup ? "Failed to launch PowerShell setup process." : "Failed to launch Python worker process.";
       m_status = "Failed";
       m_finishedOk = false;
       m_finishedPending = true;
+      m_runningSetup.store(false);
       m_running.store(false);
       return;
     }
 
+    if (job) AssignProcessToJobObject(job, pi.hProcess);
+    ResumeThread(pi.hThread);
+
     {
       std::lock_guard<std::mutex> lk(m_mtx);
       m_childProc = pi.hProcess;
+      m_jobObj = job;
     }
 
     std::string outAcc, errAcc;
@@ -317,7 +323,6 @@ bool AiWorkerRunner::startGeneration(const std::string& imagePath,
       drainPipe(outRead, outAcc);
       drainPipe(errRead, errAcc);
 
-      // Parse latest STAGE line from stdout
       size_t stPos = outAcc.rfind("STAGE:");
       if (stPos != std::string::npos) {
         size_t eol = outAcc.find_first_of("\r\n", stPos);
@@ -327,9 +332,15 @@ bool AiWorkerRunner::startGeneration(const std::string& imagePath,
         else if (stage == "loading_model") m_status = "Loading TripoSR model...";
         else if (stage == "generating") m_status = "Generating 3D mesh...";
         else if (stage == "exporting") m_status = "Exporting GLB...";
+        else if (stage == "venv") m_status = "Creating Python .venv (1/5)...";
+        else if (stage == "pytorch") m_status = "Installing PyTorch (2/5)...";
+        else if (stage == "deps") m_status = "Installing worker packages (3/5)...";
+        else if (stage == "triposr") m_status = "Cloning TripoSR (4/5)...";
+        else if (stage == "verify") m_status = "Verifying AI worker (5/5)...";
       }
 
       if (m_cancelRequested.load()) {
+        if (job) TerminateJobObject(job, 130);
         TerminateProcess(pi.hProcess, 130);
         break;
       }
@@ -346,7 +357,9 @@ bool AiWorkerRunner::startGeneration(const std::string& imagePath,
     {
       std::lock_guard<std::mutex> lk(m_mtx);
       m_childProc = nullptr;
+      m_jobObj = nullptr;
     }
+    if (job) CloseHandle(job);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     CloseHandle(outRead);
@@ -355,32 +368,77 @@ bool AiWorkerRunner::startGeneration(const std::string& imagePath,
     std::lock_guard<std::mutex> lk(m_mtx);
     if (m_cancelRequested.load()) {
       m_status = "Cancelled";
-      m_lastError = "Generation cancelled by user.";
+      m_lastError = isSetup ? "Setup cancelled by user." : "Generation cancelled by user.";
       m_finishedOk = false;
-    } else if (exitCode == 0 && fs::exists(outGlbPath)) {
-      m_status = "Complete";
-      m_completedGlb = outGlbPath;
+    } else if (exitCode == 0 && (isSetup || (!expectedOutFile.empty() && fs::exists(expectedOutFile)))) {
+      m_status = isSetup ? "Setup Complete" : "Complete";
+      m_completedGlb = isSetup ? "" : expectedOutFile;
       m_finishedOk = true;
     } else {
-      // Extract cleanest single-line error from stderr
-      while (!errAcc.empty() && (errAcc.back() == '\r' || errAcc.back() == '\n' || errAcc.back() == ' ')) errAcc.pop_back();
-      size_t errPos = errAcc.rfind("ERROR:");
-      if (errPos != std::string::npos) errAcc = errAcc.substr(errPos);
-      else if (errAcc.size() > 260) errAcc = errAcc.substr(errAcc.size() - 260);
-      m_lastError = errAcc.empty() ? ("Worker exited with code " + std::to_string(exitCode)) : errAcc;
+      auto extractErr = [](std::string src) {
+        while (!src.empty() && (src.back() == '\r' || src.back() == '\n' || src.back() == ' ')) src.pop_back();
+        size_t errPos = src.rfind("ERROR:");
+        if (errPos != std::string::npos) return src.substr(errPos);
+        if (src.size() > 260) return src.substr(src.size() - 260);
+        return src;
+      };
+      std::string msg = extractErr(errAcc);
+      if (msg.empty() && isSetup) msg = extractErr(outAcc);
+      m_lastError = msg.empty()
+        ? ((isSetup ? "Setup exited with code " : "Worker exited with code ") + std::to_string(exitCode))
+        : msg;
       m_status = "Failed";
       m_finishedOk = false;
     }
     m_finishedPending = true;
+    m_runningSetup.store(false);
     m_running.store(false);
   });
 
   return true;
 }
 
+bool AiWorkerRunner::startGeneration(const std::string& imagePath,
+                                     const std::string& outGlbPath,
+                                     bool useCuda,
+                                     bool removeBg,
+                                     int mcResolution) {
+  if (m_running.load()) return false;
+  if (!m_env.workerFound || m_env.pythonExePath.empty() || !m_env.depsReady) {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    m_lastError = "TripoSR environment incomplete (" +
+                  (m_env.missingDepsNote.empty() ? "run plugins/ai_worker/setup_venv.ps1" : m_env.missingDepsNote) +
+                  "). See plugins/ai_worker/README.md.";
+    return false;
+  }
+
+  std::string cmd = quoteArg(m_env.pythonExePath) + " " + quoteArg(m_env.workerPyPath) +
+                    " --image " + quoteArg(imagePath) +
+                    " --out " + quoteArg(outGlbPath) +
+                    " --device " + (useCuda ? "cuda" : "cpu") +
+                    " --mc-resolution " + std::to_string(mcResolution);
+  if (!removeBg) cmd += " --no-remove-bg";
+  return launchAsyncCommand(cmd, m_env.workerDir, "Starting TripoSR worker...", false, outGlbPath);
+}
+
+bool AiWorkerRunner::startSetup(bool useCuda) {
+  if (m_running.load()) return false;
+  if (!m_env.workerFound || !m_env.setupScriptFound) {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    m_lastError = "Setup script not found at plugins/ai_worker/setup_venv.ps1.";
+    return false;
+  }
+  std::string cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File " + quoteArg(m_env.setupScriptPath);
+  if (!useCuda) cmd += " -CpuOnly";
+  return launchAsyncCommand(cmd, m_env.workerDir, "Starting AI worker setup...", true, "");
+}
+
 void AiWorkerRunner::cancel() {
   m_cancelRequested.store(true);
   std::lock_guard<std::mutex> lk(m_mtx);
+  if (m_jobObj) {
+    TerminateJobObject(reinterpret_cast<HANDLE>(m_jobObj), 130);
+  }
   if (m_childProc) {
     TerminateProcess(reinterpret_cast<HANDLE>(m_childProc), 130);
   }
@@ -391,11 +449,12 @@ void AiWorkerRunner::shutdown() {
   if (m_thread.joinable()) m_thread.join();
 }
 
-bool AiWorkerRunner::pollCompletion(std::string& outGlbPath, std::string& outErr) {
+bool AiWorkerRunner::pollCompletion(std::string& outGlbPath, std::string& outErr, bool* outWasSetup) {
   if (m_running.load()) return false;
   std::lock_guard<std::mutex> lk(m_mtx);
   if (!m_finishedPending) return false;
   m_finishedPending = false;
+  if (outWasSetup) *outWasSetup = m_lastWasSetup;
   if (m_finishedOk) {
     outGlbPath = m_completedGlb;
     outErr.clear();

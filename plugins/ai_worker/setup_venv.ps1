@@ -5,37 +5,63 @@ param(
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
+function Fail-Setup([string]$msg) {
+  [Console]::Error.WriteLine("ERROR: $msg")
+  exit 1
+}
+
+if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
+  Fail-Setup "Python 3.10/3.11 not found on PATH. Install Python and restart BlendRay."
+}
+if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+  Fail-Setup "Git not found on PATH. Install Git for Windows and restart BlendRay."
+}
+
+Write-Output "STAGE:venv"
 if (-not (Test-Path ".venv\Scripts\python.exe")) {
-  Write-Host "[1/5] Creating Python .venv..."
-  python -m venv .venv
+  Write-Output "[1/5] Creating Python .venv..."
+  & python -m venv .venv
+  if ($LASTEXITCODE -ne 0) { Fail-Setup "Failed to create Python .venv (exit $LASTEXITCODE)." }
 } else {
-  Write-Host "[1/5] Using existing .venv."
+  Write-Output "[1/5] Using existing .venv."
 }
 
 $py = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
-& $py -m pip install --upgrade pip
+if (-not (Test-Path $py)) { Fail-Setup "Missing venv interpreter at $py" }
 
+& $py -m pip install --upgrade pip
+if ($LASTEXITCODE -ne 0) { Fail-Setup "Failed to upgrade pip (exit $LASTEXITCODE)." }
+
+Write-Output "STAGE:pytorch"
 if ($CpuOnly) {
-  Write-Host "[2/5] Installing PyTorch (CPU)..."
+  Write-Output "[2/5] Installing PyTorch (CPU)..."
   & $py -m pip install torch torchvision
 } else {
-  Write-Host "[2/5] Installing PyTorch (CUDA 12.1)..."
+  Write-Output "[2/5] Installing PyTorch (CUDA 12.1)..."
   & $py -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
 }
+if ($LASTEXITCODE -ne 0) { Fail-Setup "Failed to install PyTorch (exit $LASTEXITCODE)." }
 
-Write-Host "[3/5] Installing worker dependencies (requirements.txt)..."
+Write-Output "STAGE:deps"
+Write-Output "[3/5] Installing worker dependencies (requirements.txt)..."
 & $py -m pip install -r (Join-Path $PSScriptRoot "requirements.txt")
+if ($LASTEXITCODE -ne 0) { Fail-Setup "Failed to install requirements.txt (exit $LASTEXITCODE)." }
 
-if (-not (Test-Path (Join-Path $PSScriptRoot "TripoSR\tsr\system.py"))) {
-  Write-Host "[4/5] Cloning stabilityai/VAST-AI-Research TripoSR..."
-  git clone --depth 1 https://github.com/VAST-AI-Research/TripoSR.git (Join-Path $PSScriptRoot "TripoSR")
+Write-Output "STAGE:triposr"
+$tripoDir = Join-Path $PSScriptRoot "TripoSR"
+if (-not (Test-Path (Join-Path $tripoDir "tsr\system.py"))) {
+  Write-Output "[4/5] Cloning VAST-AI-Research/TripoSR..."
+  & git clone --depth 1 https://github.com/VAST-AI-Research/TripoSR.git $tripoDir
+  if ($LASTEXITCODE -ne 0) { Fail-Setup "Failed to clone TripoSR repository (exit $LASTEXITCODE)." }
 } else {
-  Write-Host "[4/5] TripoSR repository already present."
+  Write-Output "[4/5] TripoSR repository already present."
 }
 
-Write-Host "[5/5] Verifying AI worker environment..."
+Write-Output "STAGE:verify"
+Write-Output "[5/5] Verifying AI worker environment..."
 & $py (Join-Path $PSScriptRoot "worker.py") --check
 if ($LASTEXITCODE -ne 0) {
-  throw "Worker dependency check failed with exit code $LASTEXITCODE"
+  Fail-Setup "Worker dependency check failed (exit $LASTEXITCODE)."
 }
-Write-Host "Setup complete. Click Refresh in BlendRay -> AI Image-to-3D (Beta)."
+Write-Output "Setup complete."
+exit 0

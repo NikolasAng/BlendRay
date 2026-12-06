@@ -145,7 +145,17 @@ int main(int argc, char** argv) {
   }
   ui.exeDir = getExeDir();
   ui.aiWorker.detectEnvironment(ui.exeDir);
-  ui.aiDeviceIdx = ui.aiWorker.env().cudaAvailable ? 0 : 1;
+  {
+    const AiWorkerEnv& env = ui.aiWorker.env();
+    bool hasNvidiaGpu = false;
+    if (gpuName) {
+      std::string gLower = gpuName;
+      for (char& c : gLower) c = (char)std::tolower((unsigned char)c);
+      hasNvidiaGpu = (gLower.find("nvidia") != std::string::npos);
+    }
+    bool preferCuda = env.depsReady ? env.cudaAvailable : hasNvidiaGpu;
+    ui.aiDeviceIdx = preferCuda ? 0 : 1;
+  }
   ui.recentCfgPath = ui.exeDir + "/recent_files.txt";
   ui.autosavePath = ui.exeDir + "/autosave_recovery.blendray";
   ui.recentFiles = loadRecentFiles(ui.recentCfgPath);

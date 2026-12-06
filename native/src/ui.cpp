@@ -1146,9 +1146,16 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
 
   {
     std::string doneGlb, doneErr;
-    if (ui.aiWorker.pollCompletion(doneGlb, doneErr)) {
+    bool wasSetup = false;
+    if (ui.aiWorker.pollCompletion(doneGlb, doneErr, &wasSetup)) {
       if (!doneErr.empty()) {
         state.statusMsg = doneErr;
+      } else if (wasSetup) {
+        ui.aiWorker.detectEnvironment(ui.exeDir);
+        ui.aiDeviceIdx = ui.aiWorker.env().cudaAvailable ? 0 : 1;
+        state.statusMsg = ui.aiWorker.env().depsReady
+          ? "Local AI Worker installed and ready!"
+          : ("Setup finished, check environment: " + ui.aiWorker.env().missingDepsNote);
       } else if (!doneGlb.empty()) {
         importExternalMeshAction(state, renderer, doneGlb, "Imported AI 3D draft.");
       }
@@ -1673,9 +1680,14 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
         if (!env.missingDepsNote.empty()) {
           ImGui::TextWrapped("%s", env.missingDepsNote.c_str());
         }
-        ImGui::TextWrapped("Run inside plugins\\ai_worker:\n"
-                           "CUDA (~6 GB VRAM): .\\setup_venv.ps1\n"
-                           "CPU / AMD GPU: .\\setup_venv.ps1 -CpuOnly");
+        ImGui::TextWrapped("Installs once into plugins/ai_worker/.venv (auto-detected on future launches).");
+        if (!ui.aiWorker.isRunning()) {
+          if (!env.setupScriptFound) ImGui::BeginDisabled();
+          if (ImGui::Button("Install AI Worker (One-Time)##ai_install", ImVec2(-1, 0))) {
+            ui.aiWorker.startSetup(ui.aiDeviceIdx == 0);
+          }
+          if (!env.setupScriptFound) ImGui::EndDisabled();
+        }
       }
       if (!env.weightsNote.empty()) {
         ImGui::TextWrapped("%s", env.weightsNote.c_str());
