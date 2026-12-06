@@ -1624,11 +1624,33 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
         chg |= raySliderFloat(texBank, "Roughness", o->roughness, 0.02f, 1.0f, 0.45f, state);
         chg |= raySliderFloat(texBank, "Metallic",  o->metallic, 0.0f, 1.0f, 0.0f, state);
         chg |= raySliderFloat(texBank, "Clearcoat", o->clearcoat, 0.0f, 1.0f, 0.0f, state);
+        chg |= raySliderFloat(texBank, "Sheen",     o->sheen, 0.0f, 1.0f, 0.0f, state);
         chg |= raySliderFloat(texBank, "Subsurface",o->sss, 0.0f, 1.0f, 0.0f, state);
         chg |= raySliderFloat(texBank, "Glass",     o->transmission, 0.0f, 1.0f, 0.0f, state);
         if (o->transmission > 0.01f) chg |= raySliderFloat(texBank, "IOR", o->ior, 1.0f, 2.5f, 1.5f, state);
         chg |= raySliderFloat(texBank, "Emission",  o->emission, 0.0f, 15.0f, 0.0f, state);
         if (o->emission > 0.01f) chg |= ImGui::ColorEdit3("EmitC", &o->emissiveCol.x, ImGuiColorEditFlags_NoInputs);
+        chg |= raySliderFloat(texBank, "Edge Wear", o->edgeWear, 0.0f, 1.0f, 0.0f, state);
+
+        static const char* PROC_NAMES[] = {"None", "Wood", "Fabric", "Stone", "Brushed Metal", "Painted", "Plastic"};
+        if (ImGui::Combo("Proc Mat", &o->procMat, PROC_NAMES, 7)) { state.commitUndo(); chg = true; }
+        if (o->procMat > 0) chg |= raySliderFloat(texBank, "Proc Scale", o->procScale, 0.2f, 6.0f, 1.0f, state);
+
+        ImGui::TextDisabled("Material Presets");
+        float pbw = (ImGui::GetContentRegionAvail().x - 10.0f) / 3.0f;
+        auto matPreset = [&](const char* lbl, int pm, Vec3 c, float rgh, float met, float coat, float shn) {
+          if (ImGui::Button(lbl, ImVec2(pbw, 0.0f))) {
+            o->procMat = pm; o->col = c; o->roughness = rgh; o->metallic = met;
+            o->clearcoat = coat; o->sheen = shn; o->procScale = 1.0f;
+            state.commitUndo(); chg = true;
+          }
+        };
+        matPreset("Wood",    1, {0.54f, 0.34f, 0.19f}, 0.52f, 0.0f, 0.08f, 0.0f); ImGui::SameLine(0, 5);
+        matPreset("Fabric",  2, {0.28f, 0.36f, 0.48f}, 0.85f, 0.0f, 0.0f,  0.55f); ImGui::SameLine(0, 5);
+        matPreset("Stone",   3, {0.56f, 0.54f, 0.51f}, 0.78f, 0.0f, 0.0f,  0.0f);
+        matPreset("Metal",   4, {0.78f, 0.79f, 0.82f}, 0.24f, 0.96f, 0.0f, 0.0f); ImGui::SameLine(0, 5);
+        matPreset("Painted", 5, {0.72f, 0.22f, 0.16f}, 0.28f, 0.0f, 0.85f, 0.0f); ImGui::SameLine(0, 5);
+        matPreset("Plastic", 6, {0.22f, 0.58f, 0.78f}, 0.32f, 0.0f, 0.15f, 0.0f);
       }
       if (ImGui::CollapsingHeader("Surface Graphic", ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::TextDisabled("Default Textures (10)");

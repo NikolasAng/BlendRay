@@ -74,6 +74,33 @@ vec2 randDisk() {
   return vec2(cos(a), sin(a)) * r;
 }
 
+float hash31(vec3 p) {
+  p = fract(p * 0.1031);
+  p += dot(p, p.yzx + 33.33);
+  return fract((p.x + p.y) * p.z);
+}
+
+float vnoise3(vec3 p) {
+  vec3 i = floor(p);
+  vec3 f = fract(p);
+  vec3 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(mix(hash31(i + vec3(0,0,0)), hash31(i + vec3(1,0,0)), u.x),
+        mix(hash31(i + vec3(0,1,0)), hash31(i + vec3(1,1,0)), u.x), u.y),
+    mix(mix(hash31(i + vec3(0,0,1)), hash31(i + vec3(1,0,1)), u.x),
+        mix(hash31(i + vec3(0,1,1)), hash31(i + vec3(1,1,1)), u.x), u.y), u.z);
+}
+
+float fbm3(vec3 p) {
+  float v = 0.0, a = 0.5;
+  for (int i = 0; i < 4; i++) {
+    v += a * vnoise3(p);
+    p = p * 2.03 + vec3(17.1, 31.7, 11.3);
+    a *= 0.5;
+  }
+  return v;
+}
+
 struct Hit {
   float d;
   vec3 alb;
@@ -84,10 +111,11 @@ struct Hit {
   float ior;
   float sss;
   float coat;
+  float sheen;
 };
 
 Hit emptyHit() {
-  return Hit(1e5, vec3(0.8), 0.5, 0.0, vec3(0.0), 0.0, 1.5, 0.0, 0.0);
+  return Hit(1e5, vec3(0.8), 0.5, 0.0, vec3(0.0), 0.0, 1.5, 0.0, 0.0, 0.0);
 }
 
 Hit mixHit(Hit a, Hit b, float d, float h) {
@@ -100,7 +128,8 @@ Hit mixHit(Hit a, Hit b, float d, float h) {
     mix(b.trans, a.trans, h),
     mix(b.ior, a.ior, h),
     mix(b.sss, a.sss, h),
-    mix(b.coat, a.coat, h)
+    mix(b.coat, a.coat, h),
+    mix(b.sheen, a.sheen, h)
   );
 }
 
@@ -490,7 +519,65 @@ float mapDist(vec3 p) {
   return min(mapDistNoGround(p), groundDist(p));
 }
 
-Hit mapMat(vec3 p) {
+void evalProcMaterial(int pm, float sc, vec3 q0, float fp,
+                      inout vec3 alb, inout float rough, inout float metal, inout float coat, inout float shn) {
+  vec3 qp = q0 * max(sc, 0.05);
+  float bwLow  = exp(-fp * 14.0 * max(sc, 0.25));
+  float bwHigh = exp(-fp * 55.0 * max(sc, 0.25));
+  if (pm == 1) {
+    vec3 wCoord = qp * vec3(1.2, 0.35, 1.2);
+    float warp = (fbm3(wCoord * 1.4) - 0.5) * 1.15;
+    float rDist = length(vec2(qp.x, qp.z * 0.72) + vec2(0.35, -0.25)) * 7.5 + warp * 3.8;
+    float ring = pow(0.5 - 0.5 * cos(rDist * TAU), 1.85);
+    float ringFiltered = mix(0.35, ring, bwLow);
+    float pore = smoothstep(0.60, 0.85, vnoise3(qp * vec3(32.0, 4.5, 32.0))) * 0.18 * bwHigh;
+    alb = alb * mix(1.08, 0.56, ringFiltered) * (1.0 - pore);
+    rough = clamp(rough + (ringFiltered * 0.14 - 0.05) + pore * 0.25, 0.04, 0.98);
+  } else if (pm == 2) {
+    float wu = sin(qp.x * 75.0) * sin(qp.z * 75.0 + 1.57);
+    float wv = sin(qp.y * 75.0) * sin((qp.x + qp.z) * 53.0);
+    float weave = 0.5 + 0.5 * mix(wu, wv, 0.5);
+    alb *= mix(1.0, 0.84 + 0.26 * weave, bwHigh);
+    rough = max(rough, 0.72);
+    shn = max(shn, 0.38);
+  } else if (pm == 3) {
+    float baseN = fbm3(qp * 2.2);
+    float speckle = vnoise3(qp * 18.0);
+    float vein = pow(abs(sin((qp.x * 2.1 + qp.y * 1.4 + baseN * 3.2) * PI)), 0.4);
+    float pat = mix(0.85, mix(0.75 + 0.32 * vein, 0.72 + 0.45 * speckle, 0.45), bwLow);
+    alb = clamp(alb * pat, 0.0, 1.0);
+    rough = clamp(rough + (speckle - 0.5) * 0.22 * bwLow, 0.15, 0.98);
+  } else if (pm == 4) {
+    float streak = vnoise3(vec3(qp.x * 3.0, qp.y * 55.0, qp.z * 55.0));
+    alb *= mix(1.0, 0.90 + 0.18 * streak, bwHigh);
+    rough = clamp(rough + (streak - 0.5) * 0.14 * bwHigh, 0.05, 0.95);
+    metal = max(metal, 0.85);
+  } else if (pm == 5) {
+    float peel = vnoise3(qp * 24.0);
+    alb *= mix(1.0, 0.96 + 0.08 * peel, bwHigh);
+    rough = clamp(rough + (peel - 0.5) * 0.06 * bwHigh, 0.05, 0.95);
+    coat = max(coat, 0.45);
+  } else if (pm == 6) {
+    float grain = vnoise3(qp * 40.0);
+    rough = clamp(rough + (grain - 0.5) * 0.08 * bwHigh, 0.04, 0.95);
+  }
+}
+
+void evalEdgeWear(vec3 p, float wearAmt, inout vec3 alb, inout float rough, inout float metal) {
+  float h = 0.015;
+  float d0 = mapDistNoGround(p);
+  float lap = (mapDistNoGround(p + vec3(h,0,0)) + mapDistNoGround(p - vec3(h,0,0)) +
+               mapDistNoGround(p + vec3(0,h,0)) + mapDistNoGround(p - vec3(0,h,0)) +
+               mapDistNoGround(p + vec3(0,0,h)) + mapDistNoGround(p - vec3(0,0,h)) - 6.0 * d0) / (h * h);
+  float edgeMask = smoothstep(4.0, 26.0, abs(lap));
+  float breakup = smoothstep(0.32, 0.72, vnoise3(p * 11.0));
+  float w = clamp(edgeMask * breakup * wearAmt, 0.0, 1.0);
+  alb = mix(alb, vec3(0.76, 0.78, 0.82), w);
+  rough = mix(rough, 0.22, w);
+  metal = mix(metal, 0.85, w);
+}
+
+Hit mapMat(vec3 p, float fp, bool isModel) {
   Hit r = emptyHit();
   Hit stk[4];
   int sp = 0;
@@ -523,14 +610,16 @@ Hit mapMat(vec3 p) {
     vec3 cc = sh.albK.rgb;
     vec3 s = sh.sizeRnd.xyz;
 
-    // Extruded PNG color texture
+    // Extruded PNG color texture (mipmap-filtered by pixel footprint)
+    float camD = length(p - uCam);
     if (uTexturesOn != 0 && t > 4.5 && t < 5.5 && sh.opPad.w >= 16.0) {
       float layer = mod(sh.opPad.w, 16.0);
       vec2 uv = clamp(q0.xy / (2.0 * s.xy) + 0.5, 0.0, 1.0);
-      cc *= texture(uCol, vec3(uv, layer)).rgb;
+      float colLod = clamp(log2(max(camD / max(uFocal * uRes.y, 1.0) * 512.0, 1.0)), 0.0, 5.0);
+      cc *= textureLod(uCol, vec3(uv, layer), colLod).rgb;
     }
 
-    // Surface Graphic / Decal projection
+    // Surface Graphic / Decal projection (mipmap-filtered)
     if (uTexturesOn != 0 && sh.decParams.x > 0.5) {
       vec3 ex = (t < 0.5) ? vec3(s.x) :
                 (t < 1.5 || t > 6.5) ? s :
@@ -542,24 +631,37 @@ Hit mapMat(vec3 p) {
       float ly = sh.decParams.x - 1.0;
       float dm = sh.decParams.y;
       float tl = sh.decParams.z;
+      float decLod = clamp(log2(max(camD / max(uFocal * uRes.y, 1.0) * 512.0 * tl, 1.0)), 0.0, 5.0);
       vec4 tx;
       if (dm < 0.5) {
-        tx = texture(uDec, vec3(q0.xy / (2.0 * ex.xy) * tl + 0.5, ly));
+        tx = textureLod(uDec, vec3(q0.xy / (2.0 * ex.xy) * tl + 0.5, ly), decLod);
       } else if (dm < 1.5) {
         vec3 wt = pow(ab, vec3(8.0));
         wt /= max(wt.x + wt.y + wt.z, 1e-5);
-        tx = wt.z * texture(uDec, vec3(q0.xy / (2.0 * ex.xy) * tl + 0.5, ly)) +
-             wt.x * texture(uDec, vec3(q0.zy / (2.0 * ex.zy) * tl + 0.5, ly)) +
-             wt.y * texture(uDec, vec3(q0.xz / (2.0 * ex.xz) * tl + 0.5, ly));
+        tx = wt.z * textureLod(uDec, vec3(q0.xy / (2.0 * ex.xy) * tl + 0.5, ly), decLod) +
+             wt.x * textureLod(uDec, vec3(q0.zy / (2.0 * ex.zy) * tl + 0.5, ly), decLod) +
+             wt.y * textureLod(uDec, vec3(q0.xz / (2.0 * ex.xz) * tl + 0.5, ly), decLod);
       } else if (dm < 2.5) {
-        tx = texture(uDec, vec3(atan(q0.x, q0.z) / TAU * tl + 0.5, q0.y / (2.0 * ex.y) * tl + 0.5, ly));
+        tx = textureLod(uDec, vec3(atan(q0.x, q0.z) / TAU * tl + 0.5, q0.y / (2.0 * ex.y) * tl + 0.5, ly), decLod);
       } else {
-        tx = texture(uDec, vec3(atan(q0.x, q0.z) / TAU * tl + 0.5, asin(clamp(q0.y / max(length(q0), 1e-5), -1.0, 1.0)) / PI * tl + 0.5, ly));
+        tx = textureLod(uDec, vec3(atan(q0.x, q0.z) / TAU * tl + 0.5, asin(clamp(q0.y / max(length(q0), 1e-5), -1.0, 1.0)) / PI * tl + 0.5, ly), decLod);
       }
       cc = mix(cc, tx.rgb, tx.a * sh.decParams.w);
     }
 
-    Hit cur = Hit(d, cc, sh.matA.x, sh.matA.y, sh.emiSss.rgb, sh.matA.z, sh.matA.w, sh.emiSss.w, sh.r0Coat.w);
+    float rgh = sh.matA.x;
+    float met = sh.matA.y;
+    float coat = sh.r0Coat.w;
+    float shn = sh.procParams.w;
+    int pm = int(sh.procParams.x + 0.5);
+    if (pm > 0 && uTexturesOn != 0 && abs(d) < 0.08) {
+      evalProcMaterial(pm, sh.procParams.y, q0, fp, cc, rgh, met, coat, shn);
+    }
+    if (!isModel && sh.procParams.z > 0.01 && abs(d) < 0.04) {
+      evalEdgeWear(p, sh.procParams.z, cc, rgh, met);
+    }
+
+    Hit cur = Hit(d, cc, rgh, met, sh.emiSss.rgb, sh.matA.z, sh.matA.w, sh.emiSss.w, coat, shn);
     r = comb(r, cur, sh.albK.w, sh.opPad.x, sh.extraA.w);
   }
 
@@ -567,15 +669,15 @@ Hit mapMat(vec3 p) {
   if (g < r.d) {
     if (uGroundMode == 1) {
       float c = (uTexturesOn != 0) ? mod(floor(p.x) + floor(p.z), 2.0) : 0.5;
-      r = Hit(g, vec3(0.28 + 0.24 * c), 0.55, 0.0, vec3(0.0), 0.0, 1.5, 0.0, 0.0);
+      r = Hit(g, vec3(0.28 + 0.24 * c), 0.55, 0.0, vec3(0.0), 0.0, 1.5, 0.0, 0.0, 0.0);
     } else if (uGroundMode == 2) {
-      r = Hit(g, uGroundCol, 0.82, 0.0, vec3(0.0), 0.0, 1.5, 0.0, 0.0);
+      r = Hit(g, uGroundCol, 0.82, 0.0, vec3(0.0), 0.0, 1.5, 0.0, 0.0, 0.0);
     } else if (uGroundMode == 3) {
-      r = Hit(g, uGroundCol, 0.08, 0.15, vec3(0.0), 0.0, 1.5, 0.0, 0.0);
+      r = Hit(g, uGroundCol, 0.08, 0.15, vec3(0.0), 0.0, 1.5, 0.0, 0.0, 0.0);
     } else if (uGroundMode == 4) {
-      r = Hit(g, vec3(0.85), 0.9, 0.0, vec3(0.0), 0.0, 1.5, 0.0, 0.0);
+      r = Hit(g, vec3(0.85), 0.9, 0.0, vec3(0.0), 0.0, 1.5, 0.0, 0.0, 0.0);
     } else {
-      r = Hit(g, uBackdropCol, 0.88, 0.0, vec3(0.0), 0.0, 1.5, 0.0, 0.0);
+      r = Hit(g, uBackdropCol, 0.88, 0.0, vec3(0.0), 0.0, 1.5, 0.0, 0.0, 0.0);
     }
   }
   return r;
@@ -605,13 +707,13 @@ float intersectFlatGround(vec3 ro, vec3 rd, float side) {
 Hit groundHitAt(vec3 p) {
   if (uGroundMode == 1) {
     float c = (uTexturesOn != 0) ? mod(floor(p.x) + floor(p.z), 2.0) : 0.5;
-    return Hit(0.0, vec3(0.28 + 0.24 * c), 0.55, 0.0, vec3(0.0), 0.0, 1.5, 0.0, 0.0);
+    return Hit(0.0, vec3(0.28 + 0.24 * c), 0.55, 0.0, vec3(0.0), 0.0, 1.5, 0.0, 0.0, 0.0);
   } else if (uGroundMode == 2) {
-    return Hit(0.0, uGroundCol, 0.82, 0.0, vec3(0.0), 0.0, 1.5, 0.0, 0.0);
+    return Hit(0.0, uGroundCol, 0.82, 0.0, vec3(0.0), 0.0, 1.5, 0.0, 0.0, 0.0);
   } else if (uGroundMode == 3) {
-    return Hit(0.0, uGroundCol, 0.08, 0.15, vec3(0.0), 0.0, 1.5, 0.0, 0.0);
+    return Hit(0.0, uGroundCol, 0.08, 0.15, vec3(0.0), 0.0, 1.5, 0.0, 0.0, 0.0);
   }
-  return Hit(0.0, vec3(0.85), 0.9, 0.0, vec3(0.0), 0.0, 1.5, 0.0, 0.0);
+  return Hit(0.0, vec3(0.85), 0.9, 0.0, vec3(0.0), 0.0, 1.5, 0.0, 0.0, 0.0);
 }
 
 bool shadowRay(vec3 ro, vec3 rd, float maxT) {
@@ -738,7 +840,8 @@ void main() {
       return;
     }
     vec3 p = ro + rd * t;
-    Hit hit = hitGround ? groundHitAt(p) : mapMat(p);
+    float fp = t / max(uFocal * uRes.y, 1.0);
+    Hit hit = hitGround ? groundHitAt(p) : mapMat(p, fp, true);
     vec3 n = hitGround ? vec3(0.0, 1.0, 0.0) : calcNormal(p);
     float ao = hitGround ? clamp(0.40 + 0.60 * clamp(mapDistNoGround(p) * 1.5, 0.0, 1.0), 0.30, 1.0) : calcAO(p, n);
 
@@ -808,7 +911,8 @@ void main() {
     }
 
     vec3 p = ro + rd * t;
-    Hit hit = hitGround ? groundHitAt(p) : mapMat(p);
+    float fp = (t * (1.0 + float(b) * 1.5)) / max(uFocal * uRes.y, 1.0);
+    Hit hit = hitGround ? groundHitAt(p) : mapMat(p, fp, false);
     vec3 n = hitGround ? vec3(0.0, 1.0, 0.0) : (calcNormal(p) * side);
     if (dot(n, rd) > 0.0) n = -n;
 

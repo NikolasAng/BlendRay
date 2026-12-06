@@ -31,19 +31,32 @@ static float hash21(float x, float y) {
   return h - std::floor(h);
 }
 
-static float valueNoise(float x, float y) {
-  float ix = std::floor(x), iy = std::floor(y);
-  float fx = x - ix, fy = y - iy;
-  fx = fx * fx * (3.0f - 2.0f * fx);
-  fy = fy * fy * (3.0f - 2.0f * fy);
-  float a = hash21(ix, iy), b = hash21(ix + 1, iy);
-  float c = hash21(ix, iy + 1), d = hash21(ix + 1, iy + 1);
-  return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
+static float perHash21(int ix, int iy, int px, int py) {
+  int wx = ((ix % px) + px) % px;
+  int wy = ((iy % py) + py) % py;
+  return hash21((float)wx, (float)wy);
 }
 
-static float fbm(float x, float y) {
+static float perNoise(float x, float y, int px, int py) {
+  int ix = (int)std::floor(x), iy = (int)std::floor(y);
+  float fx = x - (float)ix, fy = y - (float)iy;
+  float ux = fx * fx * (3.0f - 2.0f * fx);
+  float uy = fy * fy * (3.0f - 2.0f * fy);
+  float a = perHash21(ix,     iy,     px, py);
+  float b = perHash21(ix + 1, iy,     px, py);
+  float c = perHash21(ix,     iy + 1, px, py);
+  float d = perHash21(ix + 1, iy + 1, px, py);
+  return (a * (1.0f - ux) + b * ux) * (1.0f - uy) + (c * (1.0f - ux) + d * ux) * uy;
+}
+
+static float perFbm(float x, float y, int px, int py) {
   float v = 0.0f, amp = 0.5f;
-  for (int i = 0; i < 4; i++) { v += amp * valueNoise(x, y); x *= 2.02f; y *= 2.02f; amp *= 0.5f; }
+  for (int i = 0; i < 4; i++) {
+    v += amp * perNoise(x, y, px, py);
+    x *= 2.0f; y *= 2.0f;
+    px *= 2; py *= 2;
+    amp *= 0.5f;
+  }
   return v;
 }
 
@@ -64,16 +77,24 @@ static std::vector<uint8_t> buildBuiltinTexture(int idx, int N) {
         bool horiz = ((gx + gy) & 1) == 0;
         float shade = horiz ? (0.14f + 0.18f * std::sin(fx * 3.14159f)) : (0.10f + 0.16f * std::sin(fy * 3.14159f));
         r = shade * 0.95f; g = shade; b = shade * 1.08f;
-      } else if (idx == 2) { // Brushed Steel
-        float streak = 0.58f + 0.14f * valueNoise(u * 4.0f, v * 160.0f) + 0.08f * valueNoise(u * 12.0f, v * 48.0f);
+      } else if (idx == 2) { // Brushed Steel (tileable)
+        float streak = 0.58f + 0.14f * perNoise(u * 4.0f, v * 160.0f, 4, 160) + 0.08f * perNoise(u * 12.0f, v * 48.0f, 12, 48);
         r = streak * 0.94f; g = streak * 0.97f; b = streak * 1.03f;
-      } else if (idx == 3) { // Wood Grain
-        float n = fbm(u * 4.0f, v * 14.0f);
-        float ring = 0.5f + 0.5f * std::sin((u * 18.0f + n * 4.5f) * 3.14159f);
-        r = 0.34f + 0.34f * ring; g = 0.20f + 0.22f * ring; b = 0.11f + 0.10f * ring;
-      } else if (idx == 4) { // Marble
-        float n = fbm(u * 6.0f, v * 6.0f);
-        float vein = std::pow(std::abs(std::sin((u * 5.0f + v * 3.0f + n * 3.8f) * 3.14159f)), 0.35f);
+      } else if (idx == 3) { // Realistic Tileable Wood Grain (rings + organic warp + fine pores)
+        float warp = (perFbm(u * 3.0f, v * 2.0f, 3, 2) - 0.5f) * 1.35f
+                   + (perNoise(u * 6.0f, v * 3.0f, 6, 3) - 0.5f) * 0.30f;
+        float ringCoord = u * 8.0f + warp;
+        float ringWave = 0.5f - 0.5f * std::cos(ringCoord * 2.0f * 3.14159265f);
+        float latewood = std::pow(ringWave, 1.85f);
+        float pore = perNoise(u * 48.0f, v * 12.0f, 48, 12);
+        float poreDark = clampf((pore - 0.62f) * 2.4f) * 0.16f;
+        float plankVar = 0.92f + 0.14f * perNoise(u * 4.0f, v * 1.0f, 4, 1);
+        r = clampf((0.58f - 0.26f * latewood - poreDark) * plankVar);
+        g = clampf((0.36f - 0.19f * latewood - poreDark * 0.8f) * plankVar);
+        b = clampf((0.20f - 0.11f * latewood - poreDark * 0.5f) * plankVar);
+      } else if (idx == 4) { // Marble (tileable)
+        float n = perFbm(u * 6.0f, v * 6.0f, 6, 6);
+        float vein = std::pow(std::abs(std::sin((u * 5.0f + v * 3.0f + n * 2.6f) * 3.14159f)), 0.35f);
         r = 0.30f + 0.65f * vein; g = 0.32f + 0.63f * vein; b = 0.36f + 0.60f * vein;
       } else if (idx == 5) { // Brick Wall
         float row = std::floor(v * 10.0f);
@@ -254,8 +275,8 @@ void TextureBank::init() {
   glGenTextures(1, &m_colTex);
   glf.ActiveTexture(GL_TEXTURE3);
   glBindTexture(GL_TEXTURE_2D_ARRAY, m_colTex);
-  glf.TexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_SRGB8_ALPHA8, TEX_NC, TEX_NC, MAX_TEX_SLOTS);
-  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glf.TexStorage3D(GL_TEXTURE_2D_ARRAY, 6, GL_SRGB8_ALPHA8, TEX_NC, TEX_NC, MAX_TEX_SLOTS);
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
   glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
   glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
   glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -263,17 +284,18 @@ void TextureBank::init() {
   glGenTextures(1, &m_decTex);
   glf.ActiveTexture(GL_TEXTURE4);
   glBindTexture(GL_TEXTURE_2D_ARRAY, m_decTex);
-  glf.TexStorage3D(GL_TEXTURE_2D_ARRAY, 1, GL_SRGB8_ALPHA8, TEX_NC, TEX_NC, TOTAL_DEC_SLOTS);
-  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glf.TexStorage3D(GL_TEXTURE_2D_ARRAY, 6, GL_SRGB8_ALPHA8, TEX_NC, TEX_NC, TOTAL_DEC_SLOTS);
+  glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
   glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
   glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
   glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
 
-  // Populate 10 built-in studio textures into layers 0..9
+  // Populate 10 built-in studio textures into layers 0..9 and generate mipmaps
   for (int i = 0; i < BUILTIN_DEC_COUNT; i++) {
     auto texData = buildBuiltinTexture(i, TEX_NC);
     glf.TexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, i, TEX_NC, TEX_NC, 1, GL_RGBA, GL_UNSIGNED_BYTE, texData.data());
   }
+  glf.GenerateMipmap(GL_TEXTURE_2D_ARRAY);
 
   glf.ActiveTexture(GL_TEXTURE0);
 }
@@ -497,6 +519,7 @@ bool TextureBank::uploadImageRaw(const uint8_t* raw, int w, int h, int layer, st
   glf.ActiveTexture(GL_TEXTURE3);
   glBindTexture(GL_TEXTURE_2D_ARRAY, m_colTex);
   glf.TexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, layer, TEX_NC, TEX_NC, 1, GL_RGBA, GL_UNSIGNED_BYTE, dilCol.data());
+  glf.GenerateMipmap(GL_TEXTURE_2D_ARRAY);
 
   glf.ActiveTexture(GL_TEXTURE0);
   return true;
@@ -528,6 +551,7 @@ bool TextureBank::uploadDecalRaw(const uint8_t* raw, int w, int h, int layer) {
   glf.ActiveTexture(GL_TEXTURE4);
   glBindTexture(GL_TEXTURE_2D_ARRAY, m_decTex);
   glf.TexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, layer, TEX_NC, TEX_NC, 1, GL_RGBA, GL_UNSIGNED_BYTE, dilCol.data());
+  glf.GenerateMipmap(GL_TEXTURE_2D_ARRAY);
   glf.ActiveTexture(GL_TEXTURE0);
   return true;
 }
