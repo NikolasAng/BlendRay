@@ -5,6 +5,10 @@
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(rgba32f, binding = 0) uniform image2D uAccum;
+#if !MODEL_ONLY
+layout(rgba16f, binding = 5) writeonly uniform image2D uAlbedoOut;
+layout(rgba16f, binding = 6) writeonly uniform image2D uNormalOut;
+#endif
 
 struct GpuShape {
   vec4 posType;
@@ -1159,6 +1163,10 @@ void main() {
     bool hitGround = false;
     if (t < 0.0 && tG > 0.0) { t = tG; hitGround = true; }
     if (t < 0.0) {
+      if (b == 0) {
+        imageStore(uAlbedoOut, px, vec4(0.0, 0.0, 0.0, 1.0));
+        imageStore(uNormalOut, px, vec4(0.5, 0.5, 0.5, 1.0));
+      }
       float skyMis = (lastBsdfPdf > 0.0 && uUseHdri > 0) ? powerHeuristic(lastBsdfPdf, envMapPdf(rd)) : 1.0;
       col += thr * sampleSky(rd) * skyMis;
       if (lastBsdfPdf > 0.0 && dot(rd, sunAxis) >= cosSunMax) {
@@ -1172,6 +1180,10 @@ void main() {
     Hit hit = hitGround ? groundHitAt(p) : mapMat(p, fp, false);
     vec3 n = hitGround ? vec3(0.0, 1.0, 0.0) : (calcNormal(p) * side);
     if (dot(n, rd) > 0.0) n = -n;
+    if (b == 0) {
+      imageStore(uAlbedoOut, px, vec4(clamp(hit.alb, 0.0, 1.0), 1.0));
+      imageStore(uNormalOut, px, vec4(n * 0.5 + 0.5, 1.0));
+    }
 
     col += thr * hit.emi;
 

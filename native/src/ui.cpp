@@ -1739,6 +1739,11 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       r |= raySliderFloat(texBank, "DoF Aper", G.dofAperture, 0.0f, 0.25f, 0.0f, state);
       r |= raySliderFloat(texBank, "Focus Dist", G.dofFocus, 0.5f, 15.0f, 4.5f, state);
       r |= rayToggle(texBank, "Denoiser", G.denoiser);
+      ImGui::SameLine();
+      ImGui::TextDisabled(renderer.denoiserBackendName());
+      static const char* TM_NAMES[] = {"ACES Filmic", "AgX", "Neutral"};
+      r |= ImGui::Combo("Tone Map", &G.toneMapper, TM_NAMES, 3);
+      r |= raySliderFloat(texBank, "Exposure", G.exposure, -4.0f, 4.0f, 0.0f, state, "%.2f EV");
       if (r) state.renderDirty = true;
     }
 
@@ -1752,7 +1757,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       if (ImGui::Button("STL", ImVec2(58, 0))) doExportMesh(state, 1);
       if (ImGui::Button("Save Render PNG", ImVec2(-1, 0))) {
         std::string p = openSaveDialog("PNG Image (*.png)\0*.png\0", "png", "blendray_render.png");
-        if (!p.empty()) state.statusMsg = renderer.savePng(p, state.G.denoiser && !state.G.modelMode) ? ("Saved " + p) : "PNG save failed.";
+        if (!p.empty()) state.statusMsg = renderer.savePng(p, state.G.denoiser && !state.G.modelMode, state.G.exposure, state.G.toneMapper) ? ("Saved " + p) : "PNG save failed.";
       }
     }
     ImGui::End();

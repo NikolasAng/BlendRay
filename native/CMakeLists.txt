@@ -61,6 +61,7 @@ add_executable(BlendRay
   src/schematics.cpp
   src/project.cpp
   src/bench.cpp
+  src/oidn_denoiser.cpp
   src/ui.cpp
 )
 

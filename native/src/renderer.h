@@ -2,7 +2,9 @@
 #include "gl_loader.h"
 #include "scene.h"
 #include "textures.h"
+#include "oidn_denoiser.h"
 #include <string>
+#include <vector>
 
 class ComputeRenderer {
 public:
@@ -11,11 +13,11 @@ public:
   void resize(int winW, int winH, float scale);
   void uploadScene(const SceneState& state);
   void render(SceneState& state, const TextureBank& texBank, int winW, int winH, float panelOffsetPx, bool interacting, bool renderDisplay = true);
-  bool renderAccumToPng(const std::string& path, bool denoise);
-  bool savePng(const std::string& path, bool denoise = false);
+  bool renderAccumToPng(const std::string& path, bool denoise, float exposure = 0.0f, int toneMapper = 0);
+  bool savePng(const std::string& path, bool denoise = false, float exposure = 0.0f, int toneMapper = 0);
 
   int frameCount() const { return m_sample; }
-  void resetAccum() { m_sample = 0; m_subTile = 0; }
+  void resetAccum() { m_sample = 0; m_subTile = 0; m_denoisedValid = false; }
   int texW() const { return m_w; }
   int texH() const { return m_h; }
   void setForceNoTile(bool v) { m_forceNoTile = v; if (v) { m_tileGrid = 1; m_subTile = 0; } }
@@ -27,17 +29,23 @@ public:
   void setBenchAblation(int maxSteps, bool shadowsOn, bool texturesOn) {
     m_maxSteps = maxSteps; m_shadowsOn = shadowsOn; m_texturesOn = texturesOn;
   }
-  double measureDisplayPassMs(bool denoise);
+  double measureDisplayPassMs(bool denoise, float exposure = 0.0f, int toneMapper = 0);
+  const char* denoiserBackendName() const { return m_oidn.available() ? "oidn" : "aov_bilateral"; }
 
 private:
   GLuint compileShader(GLenum type, const std::string& path, std::string& errOut, const std::string& extraDefine = "");
   void updatePresentTexture();
+  bool runOidnDenoise();
+  void drawDisplayPass(GLuint colorTex, bool denoise, float exposure, int toneMapper, int viewW, int viewH);
   std::string m_shaderDir;
   GLuint m_compProg = 0;
   GLuint m_modelCompProg = 0;
   GLuint m_dispProg = 0;
   GLuint m_vao = 0;
   GLuint m_accumTex = 0;
+  GLuint m_albedoTex = 0;
+  GLuint m_normalTex = 0;
+  GLuint m_denoisedTex = 0;
   GLuint m_presentTex = 0;
   GLuint m_accumFbo = 0;
   GLuint m_ssbo = 0;
@@ -47,7 +55,12 @@ private:
   int m_presentW = 0;
   int m_presentH = 0;
   bool m_hasPresent = false;
+  bool m_denoisedValid = false;
   float m_modelScaleMul = 1.0f;
+  float m_lastExposure = 0.0f;
+  int m_lastToneMapper = 0;
+  OidnDenoiser m_oidn;
+  std::vector<float> m_oidnCol, m_oidnAlb, m_oidnNrm, m_oidnOut;
   int m_exportW = 0;
   int m_exportH = 0;
   int m_w = 2, m_h = 2;
@@ -78,6 +91,6 @@ private:
     GLint uMaxSteps = -1, uShadowsOn = -1, uTexturesOn = -1;
   } m_cu, m_mu;
   struct {
-    GLint uTex = -1, uDenoise = -1, uRes = -1;
+    GLint uTex = -1, uAlbedoTex = -1, uNormalTex = -1, uDenoise = -1, uToneMapper = -1, uExposure = -1, uRes = -1;
   } m_du;
 };

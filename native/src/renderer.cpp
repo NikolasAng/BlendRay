@@ -94,12 +94,22 @@ bool ComputeRenderer::init(const std::string& shaderDir, std::string& errOut) {
   glf.BindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, m_ssbo);
 
   glGenTextures(1, &m_accumTex);
+  glGenTextures(1, &m_albedoTex);
+  glGenTextures(1, &m_normalTex);
+  glGenTextures(1, &m_denoisedTex);
   glGenTextures(1, &m_presentTex);
   glf.GenFramebuffers(1, &m_accumFbo);
   m_presentW = m_presentH = 0;
   m_hasPresent = false;
+  m_denoisedValid = false;
   m_modelScaleMul = 1.0f;
   glf.GenQueries(1, &m_tileTimerQuery);
+
+  {
+    size_t sl = shaderDir.find_last_of("\\/");
+    std::string exeDir = (sl != std::string::npos) ? shaderDir.substr(0, sl) : ".";
+    m_oidn.init(exeDir);
+  }
 
   auto loadCompUniforms = [&](GLuint prog, CompUniforms& outU) {
     auto cu = [&](const char* n) { return glf.GetUniformLocation(prog, n); };
@@ -123,7 +133,11 @@ bool ComputeRenderer::init(const std::string& shaderDir, std::string& errOut) {
   loadCompUniforms(m_modelCompProg, m_mu);
 
   m_du.uTex = glf.GetUniformLocation(m_dispProg, "uTex");
+  m_du.uAlbedoTex = glf.GetUniformLocation(m_dispProg, "uAlbedoTex");
+  m_du.uNormalTex = glf.GetUniformLocation(m_dispProg, "uNormalTex");
   m_du.uDenoise = glf.GetUniformLocation(m_dispProg, "uDenoise");
+  m_du.uToneMapper = glf.GetUniformLocation(m_dispProg, "uToneMapper");
+  m_du.uExposure = glf.GetUniformLocation(m_dispProg, "uExposure");
   m_du.uRes = glf.GetUniformLocation(m_dispProg, "uRes");
 
   resize(1280, 720, 1.0f);
@@ -131,6 +145,7 @@ bool ComputeRenderer::init(const std::string& shaderDir, std::string& errOut) {
 }
 
 void ComputeRenderer::shutdown() {
+  m_oidn.shutdown();
   if (m_tileTimerQuery) glf.DeleteQueries(1, &m_tileTimerQuery);
   if (m_exportFbo) glf.DeleteFramebuffers(1, &m_exportFbo);
   if (m_accumFbo) glf.DeleteFramebuffers(1, &m_accumFbo);
@@ -142,9 +157,13 @@ void ComputeRenderer::shutdown() {
   if (m_vao) glf.DeleteVertexArrays(1, &m_vao);
   if (m_ssbo) glf.DeleteBuffers(1, &m_ssbo);
   if (m_accumTex) glDeleteTextures(1, &m_accumTex);
-  m_compProg = m_modelCompProg = m_dispProg = m_vao = m_ssbo = m_accumTex = m_presentTex = m_accumFbo = m_exportFbo = m_exportTex = m_tileTimerQuery = 0;
+  if (m_albedoTex) glDeleteTextures(1, &m_albedoTex);
+  if (m_normalTex) glDeleteTextures(1, &m_normalTex);
+  if (m_denoisedTex) glDeleteTextures(1, &m_denoisedTex);
+  m_compProg = m_modelCompProg = m_dispProg = m_vao = m_ssbo = m_accumTex = m_albedoTex = m_normalTex = m_denoisedTex = m_presentTex = m_accumFbo = m_exportFbo = m_exportTex = m_tileTimerQuery = 0;
   m_exportW = m_exportH = m_presentW = m_presentH = 0;
   m_hasPresent = false;
+  m_denoisedValid = false;
   m_modelScaleMul = 1.0f;
   m_cu = {};
   m_mu = {};
@@ -187,12 +206,19 @@ void ComputeRenderer::resize(int winW, int winH, float scale) {
   if (nw == m_w && nh == m_h) return;
   m_w = nw;
   m_h = nh;
-  glBindTexture(GL_TEXTURE_2D, m_accumTex);
-  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, m_w, m_h, 0, GL_RGBA, GL_FLOAT, nullptr);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  auto allocTex = [&](GLuint tex, GLenum intFmt) {
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, intFmt, m_w, m_h, 0, GL_RGBA, GL_FLOAT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  };
+  allocTex(m_accumTex, GL_RGBA32F);
+  allocTex(m_albedoTex, GL_RGBA16F);
+  allocTex(m_normalTex, GL_RGBA16F);
+  allocTex(m_denoisedTex, GL_RGBA32F);
+  m_denoisedValid = false;
   m_sample = 0;
   m_subTile = 0;
   m_tileGrid = m_forceNoTile ? 1 : 8;
@@ -208,12 +234,15 @@ void ComputeRenderer::uploadScene(const SceneState& state) {
   }
   m_sample = 0;
   m_subTile = 0;
+  m_denoisedValid = false;
   m_tileGrid = m_forceNoTile ? 1 : 8;
 }
 
 void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int winW, int winH, float panelOffsetPx, bool interacting, bool renderDisplay) {
   if (m_gpuReset) return;
   const Settings& G = state.G;
+  m_lastExposure = G.exposure;
+  m_lastToneMapper = G.toneMapper;
   float effScale = G.renderScale;
   if (renderDisplay && G.modelMode) {
     effScale = std::max(0.20f, G.renderScale * m_modelScaleMul);
@@ -227,6 +256,7 @@ void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int 
     m_prevModelMode = G.modelMode;
     m_sample = 0;
     m_subTile = 0;
+    m_denoisedValid = false;
     m_tileGrid = (m_forceNoTile || (renderDisplay && G.modelMode)) ? 1 : 8;
   }
 
@@ -238,6 +268,7 @@ void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int 
   if (state.renderDirty) {
     m_sample = 0;
     m_subTile = 0;
+    m_denoisedValid = false;
     state.renderDirty = false;
   }
 
@@ -265,6 +296,10 @@ void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int 
     const CompUniforms& cu = G.modelMode ? m_mu : m_cu;
     glf.UseProgram(G.modelMode ? m_modelCompProg : m_compProg);
     glf.BindImageTexture(0, m_accumTex, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA32F);
+    if (!G.modelMode) {
+      glf.BindImageTexture(5, m_albedoTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+      glf.BindImageTexture(6, m_normalTex, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_RGBA16F);
+    }
     glf.BindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, m_ssbo);
     glf.ActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D_ARRAY, texBank.imgTex());
     glf.ActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D_ARRAY, texBank.colTex());
@@ -355,8 +390,9 @@ void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int 
       finishedSample = true;
     }
 
-    if (renderDisplay && finishedSample) {
-      updatePresentTexture();
+    if (finishedSample) {
+      m_denoisedValid = false;
+      if (renderDisplay) updatePresentTexture();
     }
 
     if (renderDisplay && G.modelMode) {
@@ -398,19 +434,74 @@ void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int 
     bool useAccum = G.modelMode || (m_sample >= 1);
     GLuint showTex = (useAccum || !m_hasPresent) ? m_accumTex : m_presentTex;
     bool denoiseOn = useAccum && G.denoiser && !interacting && !G.modelMode;
+    bool usedOidn = false;
+    if (denoiseOn && m_oidn.available()) {
+      if (!m_denoisedValid) runOidnDenoise();
+      if (m_denoisedValid) {
+        showTex = m_denoisedTex;
+        usedOidn = true;
+      }
+    }
     glViewport(0, 0, winW, winH);
-    glf.UseProgram(m_dispProg);
-    glf.ActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, showTex);
-    glf.Uniform1i(m_du.uTex, 0);
-    glf.Uniform1i(m_du.uDenoise, denoiseOn ? 1 : 0);
-    glf.Uniform2f(m_du.uRes, (float)winW, (float)winH);
-    glf.BindVertexArray(m_vao);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
+    drawDisplayPass(showTex, denoiseOn && !usedOidn, G.exposure, G.toneMapper, winW, winH);
   }
 }
 
-bool ComputeRenderer::renderAccumToPng(const std::string& path, bool denoise) {
+bool ComputeRenderer::runOidnDenoise() {
+  if (!m_oidn.available() || m_w < 1 || m_h < 1 || !m_accumFbo) return false;
+  size_t need = (size_t)m_w * (size_t)m_h * 3;
+  m_oidnCol.resize(need);
+  m_oidnAlb.resize(need);
+  m_oidnNrm.resize(need);
+  m_oidnOut.resize(need);
+
+  glf.BindFramebuffer(GL_FRAMEBUFFER, m_accumFbo);
+  auto readTexRgb = [&](GLuint tex, std::vector<float>& dst) {
+    glf.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    glReadBuffer(GL_COLOR_ATTACHMENT0);
+    glReadPixels(0, 0, m_w, m_h, GL_RGB, GL_FLOAT, dst.data());
+  };
+  readTexRgb(m_accumTex, m_oidnCol);
+  readTexRgb(m_albedoTex, m_oidnAlb);
+  readTexRgb(m_normalTex, m_oidnNrm);
+  glReadBuffer(GL_BACK);
+  glf.BindFramebuffer(GL_FRAMEBUFFER, 0);
+
+  for (size_t i = 0; i < need; i++) {
+    m_oidnNrm[i] = m_oidnNrm[i] * 2.0f - 1.0f;
+  }
+  if (!m_oidn.denoise(m_w, m_h, m_oidnCol.data(), m_oidnAlb.data(), m_oidnNrm.data(), m_oidnOut.data())) {
+    m_denoisedValid = false;
+    return false;
+  }
+  glBindTexture(GL_TEXTURE_2D, m_denoisedTex);
+  glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, m_w, m_h, GL_RGB, GL_FLOAT, m_oidnOut.data());
+  m_denoisedValid = true;
+  return true;
+}
+
+void ComputeRenderer::drawDisplayPass(GLuint colorTex, bool denoise, float exposure, int toneMapper, int viewW, int viewH) {
+  glf.UseProgram(m_dispProg);
+  glf.ActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, colorTex);
+  glf.ActiveTexture(GL_TEXTURE1);
+  glBindTexture(GL_TEXTURE_2D, m_albedoTex ? m_albedoTex : colorTex);
+  glf.ActiveTexture(GL_TEXTURE2);
+  glBindTexture(GL_TEXTURE_2D, m_normalTex ? m_normalTex : colorTex);
+  glf.ActiveTexture(GL_TEXTURE0);
+
+  glf.Uniform1i(m_du.uTex, 0);
+  glf.Uniform1i(m_du.uAlbedoTex, 1);
+  glf.Uniform1i(m_du.uNormalTex, 2);
+  glf.Uniform1i(m_du.uDenoise, denoise ? 1 : 0);
+  glf.Uniform1i(m_du.uToneMapper, toneMapper);
+  glf.Uniform1f(m_du.uExposure, exposure);
+  glf.Uniform2f(m_du.uRes, (float)viewW, (float)viewH);
+  glf.BindVertexArray(m_vao);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+}
+
+bool ComputeRenderer::renderAccumToPng(const std::string& path, bool denoise, float exposure, int toneMapper) {
   if (m_w < 1 || m_h < 1 || !m_accumTex) return false;
   if (!m_exportFbo) glf.GenFramebuffers(1, &m_exportFbo);
   if (!m_exportTex) glGenTextures(1, &m_exportTex);
@@ -423,6 +514,16 @@ bool ComputeRenderer::renderAccumToPng(const std::string& path, bool denoise) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
   }
 
+  GLuint srcTex = m_accumTex;
+  bool gpuDenoise = denoise;
+  if (denoise && m_oidn.available()) {
+    if (!m_denoisedValid) runOidnDenoise();
+    if (m_denoisedValid) {
+      srcTex = m_denoisedTex;
+      gpuDenoise = false;
+    }
+  }
+
   glf.BindFramebuffer(GL_FRAMEBUFFER, m_exportFbo);
   glf.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_exportTex, 0);
   if (glf.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
@@ -431,14 +532,7 @@ bool ComputeRenderer::renderAccumToPng(const std::string& path, bool denoise) {
   }
 
   glViewport(0, 0, m_exportW, m_exportH);
-  glf.UseProgram(m_dispProg);
-  glf.ActiveTexture(GL_TEXTURE0);
-  glBindTexture(GL_TEXTURE_2D, m_accumTex);
-  glf.Uniform1i(m_du.uTex, 0);
-  glf.Uniform1i(m_du.uDenoise, denoise ? 1 : 0);
-  glf.Uniform2f(m_du.uRes, (float)m_exportW, (float)m_exportH);
-  glf.BindVertexArray(m_vao);
-  glDrawArrays(GL_TRIANGLES, 0, 3);
+  drawDisplayPass(srcTex, gpuDenoise, exposure, toneMapper, m_exportW, m_exportH);
   glFinish();
 
   std::vector<uint8_t> pixels(m_exportW * m_exportH * 4);
@@ -453,11 +547,11 @@ bool ComputeRenderer::renderAccumToPng(const std::string& path, bool denoise) {
   return stbi_write_png(path.c_str(), m_exportW, m_exportH, 4, flipped.data(), stride) != 0;
 }
 
-bool ComputeRenderer::savePng(const std::string& path, bool denoise) {
-  return renderAccumToPng(path, denoise);
+bool ComputeRenderer::savePng(const std::string& path, bool denoise, float exposure, int toneMapper) {
+  return renderAccumToPng(path, denoise, exposure, toneMapper);
 }
 
-double ComputeRenderer::measureDisplayPassMs(bool denoise) {
+double ComputeRenderer::measureDisplayPassMs(bool denoise, float exposure, int toneMapper) {
   if (m_w < 1 || m_h < 1 || !m_accumTex) return 0.0;
   if (!m_exportFbo) glf.GenFramebuffers(1, &m_exportFbo);
   if (!m_exportTex) glGenTextures(1, &m_exportTex);
@@ -469,6 +563,15 @@ double ComputeRenderer::measureDisplayPassMs(bool denoise) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
   }
+  GLuint srcTex = m_accumTex;
+  bool gpuDenoise = denoise;
+  if (denoise && m_oidn.available()) {
+    if (!m_denoisedValid) runOidnDenoise();
+    if (m_denoisedValid) {
+      srcTex = m_denoisedTex;
+      gpuDenoise = false;
+    }
+  }
   glf.BindFramebuffer(GL_FRAMEBUFFER, m_exportFbo);
   glf.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_exportTex, 0);
   if (glf.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
@@ -476,16 +579,8 @@ double ComputeRenderer::measureDisplayPassMs(bool denoise) {
     return 0.0;
   }
   glViewport(0, 0, m_exportW, m_exportH);
-  glf.UseProgram(m_dispProg);
-  glf.ActiveTexture(GL_TEXTURE0);
-  glBindTexture(GL_TEXTURE_2D, m_accumTex);
-  glf.Uniform1i(m_du.uTex, 0);
-  glf.Uniform1i(m_du.uDenoise, denoise ? 1 : 0);
-  glf.Uniform2f(m_du.uRes, (float)m_exportW, (float)m_exportH);
-  glf.BindVertexArray(m_vao);
-
   glf.BeginQuery(GL_TIME_ELAPSED, m_tileTimerQuery);
-  glDrawArrays(GL_TRIANGLES, 0, 3);
+  drawDisplayPass(srcTex, gpuDenoise, exposure, toneMapper, m_exportW, m_exportH);
   glf.EndQuery(GL_TIME_ELAPSED);
   glFinish();
   GLuint64 ns = 0;

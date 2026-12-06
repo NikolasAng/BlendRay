@@ -447,13 +447,13 @@ int runBenchCli(int argc, char** argv, const std::string& exeDir) {
   double samplesPerSec = medRenderMs > 0.0 ? (1000.0 / medRenderMs) : 0.0;
 
   touchWatchdog("png_export");
-  for (int w = 0; w < 2; w++) renderer.measureDisplayPassMs(state.G.denoiser);
+  for (int w = 0; w < 2; w++) renderer.measureDisplayPassMs(state.G.denoiser, state.G.exposure, state.G.toneMapper);
   std::vector<double> dispMsVec;
-  for (int d = 0; d < 7; d++) dispMsVec.push_back(renderer.measureDisplayPassMs(state.G.denoiser));
+  for (int d = 0; d < 7; d++) dispMsVec.push_back(renderer.measureDisplayPassMs(state.G.denoiser, state.G.exposure, state.G.toneMapper));
   double medDisplayMs = medianOf(dispMsVec);
 
   // Save accumulated image via offscreen display pass
-  bool savedOk = renderer.renderAccumToPng(outPng, state.G.denoiser);
+  bool savedOk = renderer.renderAccumToPng(outPng, state.G.denoiser, state.G.exposure, state.G.toneMapper);
 
   double mad = -1.0;
   bool refOk = true;
@@ -493,6 +493,7 @@ int runBenchCli(int argc, char** argv, const std::string& exeDir) {
   js << "  \"shadows\": " << (shadowsOn ? "true" : "false") << ",\n";
   js << "  \"textures\": " << (texturesOn ? "true" : "false") << ",\n";
   js << "  \"denoiser\": " << (state.G.denoiser ? "true" : "false") << ",\n";
+  js << "  \"denoiser_backend\": \"" << renderer.denoiserBackendName() << "\",\n";
   js << "  \"tiled\": " << (!forceNoTile ? "true" : "false") << ",\n";
   js << "  \"tile_budget_ms\": " << tileBudgetMs << ",\n";
   js << "  \"final_model_tile_grid\": " << finalModelGrid << ",\n";
