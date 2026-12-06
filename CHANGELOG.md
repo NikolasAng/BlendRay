@@ -3,6 +3,9 @@
 All notable changes to BlendRay are documented in this file.
 
 ## [Unreleased]
+### Added
+- Bench-only ablation flags (`--bounces`, `--no-shadows`, `--half-march`, `--no-textures`, `--denoise`) and display-pass timing (`display_ms`) in `pathtracer.comp`, `renderer.h/.cpp`, and `bench.cpp`, plus Condition 5 performance cost breakdown in `bench/cost_breakdown.json`.
+
 ### Changed
 - Cached all compute and display shader `glGetUniformLocation` handles once at `ComputeRenderer::init()` instead of querying every dispatch (`renderer.h`, `renderer.cpp`).
 

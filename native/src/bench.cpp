@@ -243,12 +243,22 @@ int runBenchCli(int argc, char** argv, const std::string& exeDir) {
   bool forceNoTile = false;
   float tileBudgetMs = 250.0f;
   int watchdogSec = 120;
+  int benchBounces = -1;
+  int maxSteps = 96;
+  bool shadowsOn = true;
+  bool texturesOn = true;
+  bool benchDenoise = false;
 
   int posIdx = 0;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     if (a == "--bench") continue;
     if (a == "--no-tile") { forceNoTile = true; continue; }
+    if (a == "--no-shadows") { shadowsOn = false; continue; }
+    if (a == "--half-march") { maxSteps = 48; continue; }
+    if (a == "--no-textures") { texturesOn = false; continue; }
+    if (a == "--denoise") { benchDenoise = true; continue; }
+    if (a == "--bounces" && i + 1 < argc) { benchBounces = std::clamp(std::atoi(argv[++i]), 1, 8); continue; }
     if (a == "--budget" && i + 1 < argc) { tileBudgetMs = clampf((float)std::atof(argv[++i]), 50.0f, 500.0f); continue; }
     if (a == "--watchdog" && i + 1 < argc) { watchdogSec = std::max(5, std::atoi(argv[++i])); continue; }
     if (a == "--out" && i + 1 < argc) { outPng = argv[++i]; continue; }
@@ -367,7 +377,10 @@ int runBenchCli(int argc, char** argv, const std::string& exeDir) {
   state.G.renderScale = benchScale;
   state.G.interactivePreview = false;
   state.G.tileBudgetMs = tileBudgetMs;
+  if (benchBounces > 0) state.G.bounces = benchBounces;
+  state.G.denoiser = benchDenoise;
   renderer.setForceNoTile(forceNoTile);
+  renderer.setBenchAblation(maxSteps, shadowsOn, texturesOn);
 
   double maxSingleDispatchMs = 0.0;
   auto runOneFullPass = [&](const char* phaseName, double& outPassMs) {
@@ -434,6 +447,11 @@ int runBenchCli(int argc, char** argv, const std::string& exeDir) {
   double samplesPerSec = medRenderMs > 0.0 ? (1000.0 / medRenderMs) : 0.0;
 
   touchWatchdog("png_export");
+  for (int w = 0; w < 2; w++) renderer.measureDisplayPassMs(state.G.denoiser);
+  std::vector<double> dispMsVec;
+  for (int d = 0; d < 7; d++) dispMsVec.push_back(renderer.measureDisplayPassMs(state.G.denoiser));
+  double medDisplayMs = medianOf(dispMsVec);
+
   // Save accumulated image via offscreen display pass
   bool savedOk = renderer.renderAccumToPng(outPng, state.G.denoiser);
 
@@ -469,6 +487,12 @@ int runBenchCli(int argc, char** argv, const std::string& exeDir) {
   js << "  \"model_fps\": " << modelFps << ",\n";
   js << "  \"render_ms_per_sample\": " << medRenderMs << ",\n";
   js << "  \"render_samples_per_sec\": " << samplesPerSec << ",\n";
+  js << "  \"display_ms\": " << medDisplayMs << ",\n";
+  js << "  \"bounces\": " << state.G.bounces << ",\n";
+  js << "  \"max_steps\": " << maxSteps << ",\n";
+  js << "  \"shadows\": " << (shadowsOn ? "true" : "false") << ",\n";
+  js << "  \"textures\": " << (texturesOn ? "true" : "false") << ",\n";
+  js << "  \"denoiser\": " << (state.G.denoiser ? "true" : "false") << ",\n";
   js << "  \"tiled\": " << (!forceNoTile ? "true" : "false") << ",\n";
   js << "  \"tile_budget_ms\": " << tileBudgetMs << ",\n";
   js << "  \"final_model_tile_grid\": " << finalModelGrid << ",\n";

@@ -24,6 +24,10 @@ public:
   bool sampleInProgress() const { return m_subTile > 0; }
   bool gpuResetOccurred() const { return m_gpuReset; }
   bool restart(std::string& errOut);
+  void setBenchAblation(int maxSteps, bool shadowsOn, bool texturesOn) {
+    m_maxSteps = maxSteps; m_shadowsOn = shadowsOn; m_texturesOn = texturesOn;
+  }
+  double measureDisplayPassMs(bool denoise);
 
 private:
   GLuint compileShader(GLenum type, const std::string& path, std::string& errOut);
@@ -54,6 +58,9 @@ private:
   bool m_gpuReset = false;
   double m_lastDispatchMs = 0.0;
   int m_gpuCount = 0;
+  int m_maxSteps = 96;
+  bool m_shadowsOn = true;
+  bool m_texturesOn = true;
 
   // Cached uniform locations (populated once in init(), cleared in shutdown())
   struct {
@@ -64,6 +71,7 @@ private:
     GLint uF = -1, uFocal = -1, uOrthoScale = -1, uSunI = -1, uSky = -1;
     GLint uDofAper = -1, uDofFocus = -1;
     GLint uPtOn = -1, uPtPos = -1, uPtCol = -1, uPtI = -1;
+    GLint uMaxSteps = -1, uShadowsOn = -1, uTexturesOn = -1;
   } m_cu;
   struct {
     GLint uTex = -1, uDenoise = -1, uRes = -1;

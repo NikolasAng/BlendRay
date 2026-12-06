@@ -102,6 +102,7 @@ bool ComputeRenderer::init(const std::string& shaderDir, std::string& errOut) {
   m_cu.uSunI = cu("uSunI"); m_cu.uSky = cu("uSky");
   m_cu.uDofAper = cu("uDofAper"); m_cu.uDofFocus = cu("uDofFocus");
   m_cu.uPtOn = cu("uPtOn"); m_cu.uPtPos = cu("uPtPos"); m_cu.uPtCol = cu("uPtCol"); m_cu.uPtI = cu("uPtI");
+  m_cu.uMaxSteps = cu("uMaxSteps"); m_cu.uShadowsOn = cu("uShadowsOn"); m_cu.uTexturesOn = cu("uTexturesOn");
 
   m_du.uTex = glf.GetUniformLocation(m_dispProg, "uTex");
   m_du.uDenoise = glf.GetUniformLocation(m_dispProg, "uDenoise");
@@ -274,6 +275,9 @@ void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int 
     glf.Uniform3f(m_cu.uPtPos, G.ptLightPos.x, G.ptLightPos.y, G.ptLightPos.z);
     glf.Uniform3f(m_cu.uPtCol, ptCol.x, ptCol.y, ptCol.z);
     glf.Uniform1f(m_cu.uPtI, G.ptLightIntensity);
+    glf.Uniform1i(m_cu.uMaxSteps, m_maxSteps);
+    glf.Uniform1i(m_cu.uShadowsOn, m_shadowsOn ? 1 : 0);
+    glf.Uniform1i(m_cu.uTexturesOn, m_texturesOn ? 1 : 0);
 
     int dispW = tiled ? ((m_w + grid - 1) / grid) : m_w;
     int dispH = tiled ? ((m_h + grid - 1) / grid) : m_h;
@@ -414,4 +418,41 @@ bool ComputeRenderer::renderAccumToPng(const std::string& path, bool denoise) {
 
 bool ComputeRenderer::savePng(const std::string& path, bool denoise) {
   return renderAccumToPng(path, denoise);
+}
+
+double ComputeRenderer::measureDisplayPassMs(bool denoise) {
+  if (m_w < 1 || m_h < 1 || !m_accumTex) return 0.0;
+  if (!m_exportFbo) glf.GenFramebuffers(1, &m_exportFbo);
+  if (!m_exportTex) glGenTextures(1, &m_exportTex);
+  if (m_exportW != m_w || m_exportH != m_h) {
+    m_exportW = m_w;
+    m_exportH = m_h;
+    glBindTexture(GL_TEXTURE_2D, m_exportTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, m_exportW, m_exportH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  }
+  glf.BindFramebuffer(GL_FRAMEBUFFER, m_exportFbo);
+  glf.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_exportTex, 0);
+  if (glf.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+    glf.BindFramebuffer(GL_FRAMEBUFFER, 0);
+    return 0.0;
+  }
+  glViewport(0, 0, m_exportW, m_exportH);
+  glf.UseProgram(m_dispProg);
+  glf.ActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, m_accumTex);
+  glf.Uniform1i(m_du.uTex, 0);
+  glf.Uniform1i(m_du.uDenoise, denoise ? 1 : 0);
+  glf.Uniform2f(m_du.uRes, (float)m_exportW, (float)m_exportH);
+  glf.BindVertexArray(m_vao);
+
+  glf.BeginQuery(GL_TIME_ELAPSED, m_tileTimerQuery);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+  glf.EndQuery(GL_TIME_ELAPSED);
+  glFinish();
+  GLuint64 ns = 0;
+  glf.GetQueryObjectui64v(m_tileTimerQuery, GL_QUERY_RESULT, &ns);
+  glf.BindFramebuffer(GL_FRAMEBUFFER, 0);
+  return (double)ns / 1e6;
 }
