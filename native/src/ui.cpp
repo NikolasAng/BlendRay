@@ -1759,6 +1759,39 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
   ImGui::End();
   ImGui::PopStyleVar();
 
+  // ---- GPU Driver Reset Recovery Modal ----
+  if (renderer.gpuResetOccurred()) {
+    ImGui::SetNextWindowPos(ImVec2(disp.x * 0.5f, disp.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(420, 0), ImGuiCond_Always);
+    if (ImGui::Begin("GPU Driver Reset##gpu_reset_dlg", nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize)) {
+      ImGui::TextColored(ImVec4(1.0f, 0.42f, 0.35f, 1.0f), "GPU driver reset, reduce quality settings or resolution");
+      ImGui::TextWrapped("Rendering was halted after a graphics driver reset to prevent further instability. Lower Render Scale, Bounces, or Tile Budget, then restart the renderer.");
+      ImGui::Spacing();
+      if (ImGui::Button("Reduce Quality & Restart Renderer", ImVec2(-1, 0))) {
+        state.G.renderScale = std::min(state.G.renderScale, 0.5f);
+        state.G.tileBudgetMs = std::min(state.G.tileBudgetMs, 150.0f);
+        state.G.bounces = std::min(state.G.bounces, 2);
+        std::string rErr;
+        if (renderer.restart(rErr)) {
+          state.sceneDirty = state.renderDirty = true;
+          state.statusMsg = "Renderer restarted cleanly.";
+        } else {
+          state.statusMsg = "Renderer restart failed: " + rErr;
+        }
+      }
+      if (ImGui::Button("Restart Renderer (Keep Settings)", ImVec2(-1, 0))) {
+        std::string rErr;
+        if (renderer.restart(rErr)) {
+          state.sceneDirty = state.renderDirty = true;
+          state.statusMsg = "Renderer restarted.";
+        } else {
+          state.statusMsg = "Renderer restart failed: " + rErr;
+        }
+      }
+    }
+    ImGui::End();
+  }
+
   // ---- Settings Modal ----
   if (ui.showSettings) {
     ImGui::SetNextWindowSize(ImVec2(440, 320), ImGuiCond_FirstUseEver);

@@ -46,8 +46,13 @@ int main(int argc, char** argv) {
   glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 6);
   glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
   glfwWindowHint(GLFW_SAMPLES, 0);
+  glfwWindowHint(GLFW_CONTEXT_ROBUSTNESS, GLFW_LOSE_CONTEXT_ON_RESET);
 
   GLFWwindow* win = glfwCreateWindow(1440, 860, "BlendRay — Native C++ SDF Modeler & Path Tracer", nullptr, nullptr);
+  if (!win) {
+    glfwWindowHint(GLFW_CONTEXT_ROBUSTNESS, GLFW_NO_ROBUSTNESS);
+    win = glfwCreateWindow(1440, 860, "BlendRay — Native C++ SDF Modeler & Path Tracer", nullptr, nullptr);
+  }
   if (!win) {
     MessageBoxA(nullptr, "Failed to create OpenGL 4.6 window.", "BlendRay", MB_ICONERROR);
     glfwTerminate();

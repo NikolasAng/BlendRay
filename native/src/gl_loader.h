@@ -45,6 +45,12 @@
 #define GL_QUERY_RESULT                   0x8866
 #endif
 
+#ifndef GL_GUILTY_CONTEXT_RESET
+#define GL_GUILTY_CONTEXT_RESET           0x8253
+#define GL_INNOCENT_CONTEXT_RESET         0x8254
+#define GL_UNKNOWN_CONTEXT_RESET          0x8255
+#endif
+
 typedef char GLchar;
 typedef ptrdiff_t GLsizeiptr;
 typedef ptrdiff_t GLintptr;
@@ -94,6 +100,7 @@ typedef void   (APIENTRY *PFN_glDeleteQueries)(GLsizei, const GLuint*);
 typedef void   (APIENTRY *PFN_glBeginQuery)(GLenum, GLuint);
 typedef void   (APIENTRY *PFN_glEndQuery)(GLenum);
 typedef void   (APIENTRY *PFN_glGetQueryObjectui64v)(GLuint, GLenum, GLuint64*);
+typedef GLenum (APIENTRY *PFN_glGetGraphicsResetStatus)(void);
 
 struct GLFuncs {
   PFN_glCreateShader       CreateShader = nullptr;
@@ -139,6 +146,8 @@ struct GLFuncs {
   PFN_glBeginQuery         BeginQuery = nullptr;
   PFN_glEndQuery           EndQuery = nullptr;
   PFN_glGetQueryObjectui64v GetQueryObjectui64v = nullptr;
+  PFN_glGetGraphicsResetStatus GetGraphicsResetStatus = nullptr;
+  bool hasRobustness = false;
 };
 
 inline GLFuncs glf;
@@ -189,5 +198,10 @@ inline bool loadGL46() {
   LOAD_GL(EndQuery);
   LOAD_GL(GetQueryObjectui64v);
 #undef LOAD_GL
+  glf.GetGraphicsResetStatus = reinterpret_cast<PFN_glGetGraphicsResetStatus>(glfwGetProcAddress("glGetGraphicsResetStatus"));
+  if (!glf.GetGraphicsResetStatus) {
+    glf.GetGraphicsResetStatus = reinterpret_cast<PFN_glGetGraphicsResetStatus>(glfwGetProcAddress("glGetGraphicsResetStatusARB"));
+  }
+  glf.hasRobustness = (glf.GetGraphicsResetStatus != nullptr);
   return true;
 }

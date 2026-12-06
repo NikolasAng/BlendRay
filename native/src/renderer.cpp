@@ -40,6 +40,8 @@ GLuint ComputeRenderer::compileShader(GLenum type, const std::string& path, std:
 }
 
 bool ComputeRenderer::init(const std::string& shaderDir, std::string& errOut) {
+  m_shaderDir = shaderDir;
+  m_gpuReset = false;
   GLuint cs = compileShader(GL_COMPUTE_SHADER, shaderDir + "/pathtracer.comp", errOut);
   if (!cs) return false;
   m_compProg = glf.CreateProgram();
@@ -100,6 +102,14 @@ void ComputeRenderer::shutdown() {
   m_exportW = m_exportH = 0;
 }
 
+bool ComputeRenderer::restart(std::string& errOut) {
+  shutdown();
+  m_sample = 0;
+  m_subTile = 0;
+  m_tileGrid = m_forceNoTile ? 1 : 8;
+  return init(m_shaderDir, errOut);
+}
+
 void ComputeRenderer::resize(int winW, int winH, float scale) {
   int nw = std::max(8, (int)std::floor(winW * scale));
   int nh = std::max(8, (int)std::floor(winH * scale));
@@ -131,6 +141,7 @@ void ComputeRenderer::uploadScene(const SceneState& state) {
 }
 
 void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int winW, int winH, float panelOffsetPx, bool interacting, bool renderDisplay) {
+  if (m_gpuReset) return;
   const Settings& G = state.G;
   float effScale = (interacting && (G.modelMode ? (m_tileGrid > 1) : G.interactivePreview))
                    ? std::min(G.renderScale, 0.5f) : G.renderScale;
@@ -215,6 +226,16 @@ void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int 
     glf.MemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
     glf.EndQuery(GL_TIME_ELAPSED);
     if (tiled || !renderDisplay) glFinish();
+
+    if (glf.hasRobustness) {
+      GLenum rst = glf.GetGraphicsResetStatus();
+      if (rst != GL_NO_ERROR) {
+        m_gpuReset = true;
+        m_subTile = 0;
+        state.statusMsg = "GPU driver reset, reduce quality settings or resolution";
+        return;
+      }
+    }
 
     GLuint64 ns = 0;
     glf.GetQueryObjectui64v(m_tileTimerQuery, GL_QUERY_RESULT, &ns);

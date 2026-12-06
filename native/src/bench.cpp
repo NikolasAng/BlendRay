@@ -4,12 +4,15 @@
 #include "schematics.h"
 #include "stb_image.h"
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -227,6 +230,7 @@ int runBenchCli(int argc, char** argv, const std::string& exeDir) {
   double tol = 1.5;
   bool forceNoTile = false;
   float tileBudgetMs = 250.0f;
+  int watchdogSec = 120;
 
   int posIdx = 0;
   for (int i = 1; i < argc; i++) {
@@ -234,6 +238,7 @@ int runBenchCli(int argc, char** argv, const std::string& exeDir) {
     if (a == "--bench") continue;
     if (a == "--no-tile") { forceNoTile = true; continue; }
     if (a == "--budget" && i + 1 < argc) { tileBudgetMs = clampf((float)std::atof(argv[++i]), 50.0f, 500.0f); continue; }
+    if (a == "--watchdog" && i + 1 < argc) { watchdogSec = std::max(5, std::atoi(argv[++i])); continue; }
     if (a == "--out" && i + 1 < argc) { outPng = argv[++i]; continue; }
     if (a == "--ref" && i + 1 < argc) { refPng = argv[++i]; continue; }
     if (a == "--json" && i + 1 < argc) { jsonPath = argv[++i]; continue; }
@@ -266,14 +271,48 @@ int runBenchCli(int argc, char** argv, const std::string& exeDir) {
     std::fprintf(stderr, "glfwInit failed in --bench\n");
     return 1;
   }
+
+  // In-process watchdog thread so --bench can never hang indefinitely
+  std::atomic<bool> wdStop{false};
+  std::atomic<const char*> wdPhase{"init"};
+  auto nowMs = []() -> int64_t {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+  };
+  std::atomic<int64_t> wdLastBeat{nowMs()};
+  auto touchWatchdog = [&](const char* phase) {
+    wdPhase.store(phase, std::memory_order_relaxed);
+    wdLastBeat.store(nowMs(), std::memory_order_relaxed);
+  };
+
+  std::thread wdThread([&]() {
+    while (!wdStop.load(std::memory_order_relaxed)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(500));
+      if (wdStop.load(std::memory_order_relaxed)) break;
+      int64_t stalledMs = nowMs() - wdLastBeat.load(std::memory_order_relaxed);
+      if (stalledMs > (int64_t)watchdogSec * 1000) {
+        std::fprintf(stderr, "WATCHDOG TIMEOUT (>%ds) stalled in phase: %s\n",
+                     watchdogSec, wdPhase.load(std::memory_order_relaxed));
+        std::fflush(stderr);
+        std::_Exit(3);
+      }
+    }
+  });
+
   glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
   glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 6);
   glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
   glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+  glfwWindowHint(GLFW_CONTEXT_ROBUSTNESS, GLFW_LOSE_CONTEXT_ON_RESET);
 
   GLFWwindow* win = glfwCreateWindow(64, 64, "BlendRay Bench", nullptr, nullptr);
   if (!win) {
+    glfwWindowHint(GLFW_CONTEXT_ROBUSTNESS, GLFW_NO_ROBUSTNESS);
+    win = glfwCreateWindow(64, 64, "BlendRay Bench", nullptr, nullptr);
+  }
+  if (!win) {
     std::fprintf(stderr, "Failed to create hidden GL 4.6 context\n");
+    wdStop = true; wdThread.join();
     glfwTerminate();
     return 1;
   }
@@ -282,6 +321,7 @@ int runBenchCli(int argc, char** argv, const std::string& exeDir) {
 
   if (!loadGL46()) {
     std::fprintf(stderr, "loadGL46 failed in --bench\n");
+    wdStop = true; wdThread.join();
     glfwDestroyWindow(win);
     glfwTerminate();
     return 1;
@@ -301,7 +341,9 @@ int runBenchCli(int argc, char** argv, const std::string& exeDir) {
   SceneState state;
   if (!loadBenchScene(scene, state, texBank, err)) {
     std::fprintf(stderr, "%s\n", err.c_str());
-    texBank.shutdown();
+    wdStop = true;
+  if (wdThread.joinable()) wdThread.join();
+  texBank.shutdown();
     renderer.shutdown();
     glfwDestroyWindow(win);
     glfwTerminate();
@@ -314,12 +356,18 @@ int runBenchCli(int argc, char** argv, const std::string& exeDir) {
   renderer.setForceNoTile(forceNoTile);
 
   double maxSingleDispatchMs = 0.0;
-  auto runOneFullPass = [&](double& outPassMs) {
+  auto runOneFullPass = [&](const char* phaseName, double& outPassMs) {
     int startSmp = renderer.frameCount();
     int safety = 0;
     double sumMs = 0.0;
     while (renderer.frameCount() == startSmp && safety < 512) {
+      touchWatchdog(phaseName);
       renderer.render(state, texBank, width, height, 0.0f, false, false);
+      if (renderer.gpuResetOccurred()) {
+        std::fprintf(stderr, "GPU driver reset detected during phase: %s\n", phaseName);
+        wdStop = true; wdThread.join();
+        std::_Exit(4);
+      }
       double dt = renderer.lastDispatchMs();
       sumMs += dt;
       maxSingleDispatchMs = std::max(maxSingleDispatchMs, dt);
@@ -335,7 +383,7 @@ int runBenchCli(int argc, char** argv, const std::string& exeDir) {
     renderer.resetAccum();
     state.renderDirty = true;
     double dummy = 0.0;
-    runOneFullPass(dummy);
+    runOneFullPass("model_warmup", dummy);
   }
 
   std::vector<double> modelMs;
@@ -343,7 +391,7 @@ int runBenchCli(int argc, char** argv, const std::string& exeDir) {
     renderer.resetAccum();
     state.renderDirty = true;
     double passMs = 0.0;
-    runOneFullPass(passMs);
+    runOneFullPass("model_timed", passMs);
     modelMs.push_back(passMs);
   }
   int finalModelGrid = renderer.currentTileGrid();
@@ -358,19 +406,20 @@ int runBenchCli(int argc, char** argv, const std::string& exeDir) {
 
   for (int w = 0; w < 2; w++) {
     double dummy = 0.0;
-    runOneFullPass(dummy);
+    runOneFullPass("render_warmup", dummy);
   }
 
   std::vector<double> renderMs;
   for (int s = 0; s < samples; s++) {
     double passMs = 0.0;
-    runOneFullPass(passMs);
+    runOneFullPass("render_timed", passMs);
     renderMs.push_back(passMs);
   }
   int finalRenderGrid = renderer.currentTileGrid();
   double medRenderMs = medianOf(renderMs);
   double samplesPerSec = medRenderMs > 0.0 ? (1000.0 / medRenderMs) : 0.0;
 
+  touchWatchdog("png_export");
   // Save accumulated image via offscreen display pass
   bool savedOk = renderer.renderAccumToPng(outPng, state.G.denoiser);
 
@@ -407,6 +456,7 @@ int runBenchCli(int argc, char** argv, const std::string& exeDir) {
   js << "  \"final_model_tile_grid\": " << finalModelGrid << ",\n";
   js << "  \"final_render_tile_grid\": " << finalRenderGrid << ",\n";
   js << "  \"max_single_dispatch_ms\": " << maxSingleDispatchMs << ",\n";
+  js << "  \"robustness_available\": " << (glf.hasRobustness ? "true" : "false") << ",\n";
   js << "  \"gpu\": \"" << jsonEsc(glRend ? glRend : "unknown") << "\",\n";
   js << "  \"driver\": \"" << jsonEsc(glVer ? glVer : "unknown") << "\",\n";
   js << "  \"commit\": \"" << jsonEsc(commit) << "\",\n";
@@ -427,6 +477,8 @@ int runBenchCli(int argc, char** argv, const std::string& exeDir) {
     if (ofs) ofs << jsonStr;
   }
 
+  wdStop = true;
+  if (wdThread.joinable()) wdThread.join();
   texBank.shutdown();
   renderer.shutdown();
   glfwDestroyWindow(win);

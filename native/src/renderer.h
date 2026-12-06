@@ -22,9 +22,12 @@ public:
   int currentTileGrid() const { return m_tileGrid; }
   double lastDispatchMs() const { return m_lastDispatchMs; }
   bool sampleInProgress() const { return m_subTile > 0; }
+  bool gpuResetOccurred() const { return m_gpuReset; }
+  bool restart(std::string& errOut);
 
 private:
   GLuint compileShader(GLenum type, const std::string& path, std::string& errOut);
+  std::string m_shaderDir;
   GLuint m_compProg = 0;
   GLuint m_dispProg = 0;
   GLuint m_vao = 0;
@@ -41,6 +44,7 @@ private:
   int m_tileGrid = 8; // Conservative initial tile grid (8x8)
   bool m_forceNoTile = false;
   bool m_prevModelMode = true;
+  bool m_gpuReset = false;
   double m_lastDispatchMs = 0.0;
   int m_gpuCount = 0;
 };
