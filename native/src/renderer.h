@@ -54,4 +54,18 @@ private:
   bool m_gpuReset = false;
   double m_lastDispatchMs = 0.0;
   int m_gpuCount = 0;
+
+  // Cached uniform locations (populated once in init(), cleared in shutdown())
+  struct {
+    GLint uN = -1, uB = -1, uGroundMode = -1, uModelMode = -1, uOrtho = -1;
+    GLint uTileIdx = -1, uTileGrid = -1, uRes = -1, uOff = -1;
+    GLint uCam = -1, uTarget = -1, uSun = -1;
+    GLint uSunCol = -1, uGroundCol = -1, uBackdropCol = -1;
+    GLint uF = -1, uFocal = -1, uOrthoScale = -1, uSunI = -1, uSky = -1;
+    GLint uDofAper = -1, uDofFocus = -1;
+    GLint uPtOn = -1, uPtPos = -1, uPtCol = -1, uPtI = -1;
+  } m_cu;
+  struct {
+    GLint uTex = -1, uDenoise = -1, uRes = -1;
+  } m_du;
 };

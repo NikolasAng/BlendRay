@@ -90,6 +90,23 @@ bool ComputeRenderer::init(const std::string& shaderDir, std::string& errOut) {
   m_hasPresent = false;
   m_modelScaleMul = 1.0f;
   glf.GenQueries(1, &m_tileTimerQuery);
+
+  auto cu = [&](const char* n) { return glf.GetUniformLocation(m_compProg, n); };
+  m_cu.uN = cu("uN"); m_cu.uB = cu("uB"); m_cu.uGroundMode = cu("uGroundMode");
+  m_cu.uModelMode = cu("uModelMode"); m_cu.uOrtho = cu("uOrtho");
+  m_cu.uTileIdx = cu("uTileIdx"); m_cu.uTileGrid = cu("uTileGrid");
+  m_cu.uRes = cu("uRes"); m_cu.uOff = cu("uOff");
+  m_cu.uCam = cu("uCam"); m_cu.uTarget = cu("uTarget"); m_cu.uSun = cu("uSun");
+  m_cu.uSunCol = cu("uSunCol"); m_cu.uGroundCol = cu("uGroundCol"); m_cu.uBackdropCol = cu("uBackdropCol");
+  m_cu.uF = cu("uF"); m_cu.uFocal = cu("uFocal"); m_cu.uOrthoScale = cu("uOrthoScale");
+  m_cu.uSunI = cu("uSunI"); m_cu.uSky = cu("uSky");
+  m_cu.uDofAper = cu("uDofAper"); m_cu.uDofFocus = cu("uDofFocus");
+  m_cu.uPtOn = cu("uPtOn"); m_cu.uPtPos = cu("uPtPos"); m_cu.uPtCol = cu("uPtCol"); m_cu.uPtI = cu("uPtI");
+
+  m_du.uTex = glf.GetUniformLocation(m_dispProg, "uTex");
+  m_du.uDenoise = glf.GetUniformLocation(m_dispProg, "uDenoise");
+  m_du.uRes = glf.GetUniformLocation(m_dispProg, "uRes");
+
   resize(1280, 720, 1.0f);
   return true;
 }
@@ -109,6 +126,8 @@ void ComputeRenderer::shutdown() {
   m_exportW = m_exportH = m_presentW = m_presentH = 0;
   m_hasPresent = false;
   m_modelScaleMul = 1.0f;
+  m_cu = {};
+  m_du = {};
 }
 
 void ComputeRenderer::updatePresentTexture() {
@@ -229,33 +248,32 @@ void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int 
     glf.ActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D_ARRAY, texBank.decTex());
     glf.ActiveTexture(GL_TEXTURE0);
 
-    auto U = [&](const char* n) { return glf.GetUniformLocation(m_compProg, n); };
-    glf.Uniform1i(U("uN"), m_gpuCount);
-    glf.Uniform1i(U("uB"), bounces);
-    glf.Uniform1i(U("uGroundMode"), G.groundMode);
-    glf.Uniform1i(U("uModelMode"), G.modelMode ? 1 : 0);
-    glf.Uniform1i(U("uOrtho"), G.ortho ? 1 : 0);
-    glf.Uniform1i(U("uTileIdx"), tileIdx);
-    glf.Uniform1i(U("uTileGrid"), grid);
-    glf.Uniform2f(U("uRes"), (float)m_w, (float)m_h);
-    glf.Uniform2f(U("uOff"), offScaled, 0.0f);
-    glf.Uniform3f(U("uCam"), C.P.x, C.P.y, C.P.z);
-    glf.Uniform3f(U("uTarget"), C.tgt.x, C.tgt.y, C.tgt.z);
-    glf.Uniform3f(U("uSun"), std::cos(e) * std::sin(a), std::sin(e), std::cos(e) * std::cos(a));
-    glf.Uniform3f(U("uSunCol"), sunCol.x, sunCol.y, sunCol.z);
-    glf.Uniform3f(U("uGroundCol"), gndCol.x, gndCol.y, gndCol.z);
-    glf.Uniform3f(U("uBackdropCol"), bgCol.x, bgCol.y, bgCol.z);
-    glf.Uniform1f(U("uF"), (float)m_sample);
-    glf.Uniform1f(U("uFocal"), fovToFocal(G.fov));
-    glf.Uniform1f(U("uOrthoScale"), state.cam.dist * 0.65f);
-    glf.Uniform1f(U("uSunI"), G.sunI);
-    glf.Uniform1f(U("uSky"), G.sky);
-    glf.Uniform1f(U("uDofAper"), interacting ? 0.0f : G.dofAperture);
-    glf.Uniform1f(U("uDofFocus"), G.dofFocus);
-    glf.Uniform1i(U("uPtOn"), G.ptLightOn ? 1 : 0);
-    glf.Uniform3f(U("uPtPos"), G.ptLightPos.x, G.ptLightPos.y, G.ptLightPos.z);
-    glf.Uniform3f(U("uPtCol"), ptCol.x, ptCol.y, ptCol.z);
-    glf.Uniform1f(U("uPtI"), G.ptLightIntensity);
+    glf.Uniform1i(m_cu.uN, m_gpuCount);
+    glf.Uniform1i(m_cu.uB, bounces);
+    glf.Uniform1i(m_cu.uGroundMode, G.groundMode);
+    glf.Uniform1i(m_cu.uModelMode, G.modelMode ? 1 : 0);
+    glf.Uniform1i(m_cu.uOrtho, G.ortho ? 1 : 0);
+    glf.Uniform1i(m_cu.uTileIdx, tileIdx);
+    glf.Uniform1i(m_cu.uTileGrid, grid);
+    glf.Uniform2f(m_cu.uRes, (float)m_w, (float)m_h);
+    glf.Uniform2f(m_cu.uOff, offScaled, 0.0f);
+    glf.Uniform3f(m_cu.uCam, C.P.x, C.P.y, C.P.z);
+    glf.Uniform3f(m_cu.uTarget, C.tgt.x, C.tgt.y, C.tgt.z);
+    glf.Uniform3f(m_cu.uSun, std::cos(e) * std::sin(a), std::sin(e), std::cos(e) * std::cos(a));
+    glf.Uniform3f(m_cu.uSunCol, sunCol.x, sunCol.y, sunCol.z);
+    glf.Uniform3f(m_cu.uGroundCol, gndCol.x, gndCol.y, gndCol.z);
+    glf.Uniform3f(m_cu.uBackdropCol, bgCol.x, bgCol.y, bgCol.z);
+    glf.Uniform1f(m_cu.uF, (float)m_sample);
+    glf.Uniform1f(m_cu.uFocal, fovToFocal(G.fov));
+    glf.Uniform1f(m_cu.uOrthoScale, state.cam.dist * 0.65f);
+    glf.Uniform1f(m_cu.uSunI, G.sunI);
+    glf.Uniform1f(m_cu.uSky, G.sky);
+    glf.Uniform1f(m_cu.uDofAper, interacting ? 0.0f : G.dofAperture);
+    glf.Uniform1f(m_cu.uDofFocus, G.dofFocus);
+    glf.Uniform1i(m_cu.uPtOn, G.ptLightOn ? 1 : 0);
+    glf.Uniform3f(m_cu.uPtPos, G.ptLightPos.x, G.ptLightPos.y, G.ptLightPos.z);
+    glf.Uniform3f(m_cu.uPtCol, ptCol.x, ptCol.y, ptCol.z);
+    glf.Uniform1f(m_cu.uPtI, G.ptLightIntensity);
 
     int dispW = tiled ? ((m_w + grid - 1) / grid) : m_w;
     int dispH = tiled ? ((m_h + grid - 1) / grid) : m_h;
@@ -343,9 +361,9 @@ void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int 
     glf.UseProgram(m_dispProg);
     glf.ActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, showTex);
-    glf.Uniform1i(glf.GetUniformLocation(m_dispProg, "uTex"), 0);
-    glf.Uniform1i(glf.GetUniformLocation(m_dispProg, "uDenoise"), denoiseOn ? 1 : 0);
-    glf.Uniform2f(glf.GetUniformLocation(m_dispProg, "uRes"), (float)winW, (float)winH);
+    glf.Uniform1i(m_du.uTex, 0);
+    glf.Uniform1i(m_du.uDenoise, denoiseOn ? 1 : 0);
+    glf.Uniform2f(m_du.uRes, (float)winW, (float)winH);
     glf.BindVertexArray(m_vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
   }
@@ -375,9 +393,9 @@ bool ComputeRenderer::renderAccumToPng(const std::string& path, bool denoise) {
   glf.UseProgram(m_dispProg);
   glf.ActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, m_accumTex);
-  glf.Uniform1i(glf.GetUniformLocation(m_dispProg, "uTex"), 0);
-  glf.Uniform1i(glf.GetUniformLocation(m_dispProg, "uDenoise"), denoise ? 1 : 0);
-  glf.Uniform2f(glf.GetUniformLocation(m_dispProg, "uRes"), (float)m_exportW, (float)m_exportH);
+  glf.Uniform1i(m_du.uTex, 0);
+  glf.Uniform1i(m_du.uDenoise, denoise ? 1 : 0);
+  glf.Uniform2f(m_du.uRes, (float)m_exportW, (float)m_exportH);
   glf.BindVertexArray(m_vao);
   glDrawArrays(GL_TRIANGLES, 0, 3);
   glFinish();
