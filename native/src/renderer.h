@@ -12,7 +12,7 @@ public:
   void uploadScene(const SceneState& state);
   void render(SceneState& state, const TextureBank& texBank, int winW, int winH, float panelOffsetPx, bool interacting, bool renderDisplay = true);
   bool renderAccumToPng(const std::string& path, bool denoise);
-  bool savePng(const std::string& path, int winW, int winH);
+  bool savePng(const std::string& path, bool denoise = false);
 
   int frameCount() const { return m_sample; }
   void resetAccum() { m_sample = 0; m_subTile = 0; }

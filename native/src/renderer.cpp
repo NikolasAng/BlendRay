@@ -337,14 +337,6 @@ bool ComputeRenderer::renderAccumToPng(const std::string& path, bool denoise) {
   return stbi_write_png(path.c_str(), m_exportW, m_exportH, 4, flipped.data(), stride) != 0;
 }
 
-bool ComputeRenderer::savePng(const std::string& path, int winW, int winH) {
-  std::vector<uint8_t> pixels(winW * winH * 4);
-  glReadPixels(0, 0, winW, winH, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
-  // Flip vertically
-  std::vector<uint8_t> flipped(winW * winH * 4);
-  int stride = winW * 4;
-  for (int y = 0; y < winH; y++) {
-    std::copy_n(pixels.data() + (winH - 1 - y) * stride, stride, flipped.data() + y * stride);
-  }
-  return stbi_write_png(path.c_str(), winW, winH, 4, flipped.data(), stride) != 0;
+bool ComputeRenderer::savePng(const std::string& path, bool denoise) {
+  return renderAccumToPng(path, denoise);
 }

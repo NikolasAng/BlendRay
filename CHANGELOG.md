@@ -3,6 +3,9 @@
 All notable changes to BlendRay are documented in this file.
 
 ## [Unreleased]
+### Fixed
+- `ComputeRenderer::savePng` now exports the accumulated render texture (`m_accumTex`) through the offscreen display FBO instead of capturing the window backbuffer with UI chrome.
+
 ### Added
 - Driver-reset safety: in-process `--watchdog` thread (default `120 s`) in `--bench`, `GLFW_LOSE_CONTEXT_ON_RESET` context creation with fallback, `glGetGraphicsResetStatus` check after dispatches, and in-app GPU reset recovery modal (`Restart Renderer`).
 ### Added

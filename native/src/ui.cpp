@@ -1058,7 +1058,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       ImGui::Separator();
       if (ImGui::MenuItem("Save Render PNG...")) {
         std::string p = openSaveDialog("PNG Image (*.png)\0*.png\0", "png", "blendray_render.png");
-        if (!p.empty()) state.statusMsg = renderer.savePng(p, winW, winH) ? ("Saved " + p) : "PNG save failed.";
+        if (!p.empty()) state.statusMsg = renderer.savePng(p, state.G.denoiser && !state.G.modelMode) ? ("Saved " + p) : "PNG save failed.";
       }
       if (ImGui::MenuItem("Export GLB...")) doExportMesh(state, 2);
       if (ImGui::MenuItem("Export OBJ...")) doExportMesh(state, 0);
@@ -1585,7 +1585,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       if (ImGui::Button("STL", ImVec2(58, 0))) doExportMesh(state, 1);
       if (ImGui::Button("Save Render PNG", ImVec2(-1, 0))) {
         std::string p = openSaveDialog("PNG Image (*.png)\0*.png\0", "png", "blendray_render.png");
-        if (!p.empty()) state.statusMsg = renderer.savePng(p, winW, winH) ? ("Saved " + p) : "PNG save failed.";
+        if (!p.empty()) state.statusMsg = renderer.savePng(p, state.G.denoiser && !state.G.modelMode) ? ("Saved " + p) : "PNG save failed.";
       }
     }
     ImGui::End();
