@@ -1765,6 +1765,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
     if (ImGui::Begin("BlendRay Settings", &ui.showSettings)) {
       ImGui::SliderFloat("Render Scale", &state.G.renderScale, 0.25f, 1.0f);
       ImGui::SliderInt("Max Samples", &state.G.maxSamples, 32, 4096);
+      ImGui::SliderFloat("Tile Budget (ms)", &state.G.tileBudgetMs, 50.0f, 500.0f, "%.0f ms");
       ImGui::Checkbox("Interactive Fast Preview", &state.G.interactivePreview);
       ImGui::Checkbox("Edge-Aware Denoiser", &state.G.denoiser);
       ImGui::Checkbox("Show Gizmos", &state.G.showGizmos);

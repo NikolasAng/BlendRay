@@ -1,0 +1,16 @@
+#pragma once
+#include "scene.h"
+#include "textures.h"
+#include <string>
+
+// Deterministic 300-stroke scene generator with mixed CSG ops, groups, arrays, and curves.
+void buildStress300Scene(SceneState& state);
+
+// Loads a named benchmark scene ("bed", "stress300", "tokamak") into state.
+bool loadBenchScene(const std::string& sceneArg, SceneState& state, TextureBank& texBank, std::string& errOut);
+
+// Computes RGB Mean Absolute Difference (0..255 scale) between two PNG files.
+bool comparePngMad(const std::string& imgA, const std::string& imgB, double& outMad, std::string& errOut);
+
+// CLI entrypoint for: BlendRay.exe --bench <scene> <WxH> <samples> [--out <png>] [--ref <ref.png>] [--tol <mad>] [--json <path>]
+int runBenchCli(int argc, char** argv, const std::string& exeDir);

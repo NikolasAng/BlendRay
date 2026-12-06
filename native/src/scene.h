@@ -150,6 +150,7 @@ struct Settings {
   int exportRes = 128;
   bool showGizmos = true;
   bool darkTheme = true;
+  float tileBudgetMs = 250.0f; // Configurable adaptive dispatch budget (hard max 500 ms)
 };
 
 struct FlatEntry {

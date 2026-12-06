@@ -37,9 +37,18 @@
 #define GL_TEXTURE_FETCH_BARRIER_BIT      0x00000008
 #endif
 
+#ifndef GL_FRAMEBUFFER
+#define GL_FRAMEBUFFER                    0x8D40
+#define GL_COLOR_ATTACHMENT0              0x8CE0
+#define GL_FRAMEBUFFER_COMPLETE           0x8CD5
+#define GL_TIME_ELAPSED                   0x88BF
+#define GL_QUERY_RESULT                   0x8866
+#endif
+
 typedef char GLchar;
 typedef ptrdiff_t GLsizeiptr;
 typedef ptrdiff_t GLintptr;
+typedef uint64_t GLuint64;
 
 // ---- Function Pointer Typedefs ----
 typedef GLuint (APIENTRY *PFN_glCreateShader)(GLenum);
@@ -75,6 +84,16 @@ typedef void   (APIENTRY *PFN_glDispatchCompute)(GLuint, GLuint, GLuint);
 typedef void   (APIENTRY *PFN_glMemoryBarrier)(GLbitfield);
 typedef void   (APIENTRY *PFN_glTexStorage3D)(GLenum, GLsizei, GLenum, GLsizei, GLsizei, GLsizei);
 typedef void   (APIENTRY *PFN_glTexSubImage3D)(GLenum, GLint, GLint, GLint, GLint, GLsizei, GLsizei, GLsizei, GLenum, GLenum, const void*);
+typedef void   (APIENTRY *PFN_glGenFramebuffers)(GLsizei, GLuint*);
+typedef void   (APIENTRY *PFN_glBindFramebuffer)(GLenum, GLuint);
+typedef void   (APIENTRY *PFN_glFramebufferTexture2D)(GLenum, GLenum, GLenum, GLuint, GLint);
+typedef GLenum (APIENTRY *PFN_glCheckFramebufferStatus)(GLenum);
+typedef void   (APIENTRY *PFN_glDeleteFramebuffers)(GLsizei, const GLuint*);
+typedef void   (APIENTRY *PFN_glGenQueries)(GLsizei, GLuint*);
+typedef void   (APIENTRY *PFN_glDeleteQueries)(GLsizei, const GLuint*);
+typedef void   (APIENTRY *PFN_glBeginQuery)(GLenum, GLuint);
+typedef void   (APIENTRY *PFN_glEndQuery)(GLenum);
+typedef void   (APIENTRY *PFN_glGetQueryObjectui64v)(GLuint, GLenum, GLuint64*);
 
 struct GLFuncs {
   PFN_glCreateShader       CreateShader = nullptr;
@@ -110,6 +129,16 @@ struct GLFuncs {
   PFN_glMemoryBarrier      MemoryBarrier = nullptr;
   PFN_glTexStorage3D       TexStorage3D = nullptr;
   PFN_glTexSubImage3D      TexSubImage3D = nullptr;
+  PFN_glGenFramebuffers    GenFramebuffers = nullptr;
+  PFN_glBindFramebuffer    BindFramebuffer = nullptr;
+  PFN_glFramebufferTexture2D FramebufferTexture2D = nullptr;
+  PFN_glCheckFramebufferStatus CheckFramebufferStatus = nullptr;
+  PFN_glDeleteFramebuffers DeleteFramebuffers = nullptr;
+  PFN_glGenQueries         GenQueries = nullptr;
+  PFN_glDeleteQueries      DeleteQueries = nullptr;
+  PFN_glBeginQuery         BeginQuery = nullptr;
+  PFN_glEndQuery           EndQuery = nullptr;
+  PFN_glGetQueryObjectui64v GetQueryObjectui64v = nullptr;
 };
 
 inline GLFuncs glf;
@@ -149,6 +178,16 @@ inline bool loadGL46() {
   LOAD_GL(MemoryBarrier);
   LOAD_GL(TexStorage3D);
   LOAD_GL(TexSubImage3D);
+  LOAD_GL(GenFramebuffers);
+  LOAD_GL(BindFramebuffer);
+  LOAD_GL(FramebufferTexture2D);
+  LOAD_GL(CheckFramebufferStatus);
+  LOAD_GL(DeleteFramebuffers);
+  LOAD_GL(GenQueries);
+  LOAD_GL(DeleteQueries);
+  LOAD_GL(BeginQuery);
+  LOAD_GL(EndQuery);
+  LOAD_GL(GetQueryObjectui64v);
 #undef LOAD_GL
   return true;
 }

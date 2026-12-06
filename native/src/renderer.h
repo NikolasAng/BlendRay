@@ -10,13 +10,18 @@ public:
   void shutdown();
   void resize(int winW, int winH, float scale);
   void uploadScene(const SceneState& state);
-  void render(SceneState& state, const TextureBank& texBank, int winW, int winH, float panelOffsetPx, bool interacting);
+  void render(SceneState& state, const TextureBank& texBank, int winW, int winH, float panelOffsetPx, bool interacting, bool renderDisplay = true);
+  bool renderAccumToPng(const std::string& path, bool denoise);
   bool savePng(const std::string& path, int winW, int winH);
 
   int frameCount() const { return m_sample; }
   void resetAccum() { m_sample = 0; m_subTile = 0; }
   int texW() const { return m_w; }
   int texH() const { return m_h; }
+  void setForceNoTile(bool v) { m_forceNoTile = v; if (v) { m_tileGrid = 1; m_subTile = 0; } }
+  int currentTileGrid() const { return m_tileGrid; }
+  double lastDispatchMs() const { return m_lastDispatchMs; }
+  bool sampleInProgress() const { return m_subTile > 0; }
 
 private:
   GLuint compileShader(GLenum type, const std::string& path, std::string& errOut);
@@ -25,8 +30,17 @@ private:
   GLuint m_vao = 0;
   GLuint m_accumTex = 0;
   GLuint m_ssbo = 0;
+  GLuint m_exportFbo = 0;
+  GLuint m_exportTex = 0;
+  GLuint m_tileTimerQuery = 0;
+  int m_exportW = 0;
+  int m_exportH = 0;
   int m_w = 2, m_h = 2;
   int m_sample = 0;
   int m_subTile = 0;
+  int m_tileGrid = 8; // Conservative initial tile grid (8x8)
+  bool m_forceNoTile = false;
+  bool m_prevModelMode = true;
+  double m_lastDispatchMs = 0.0;
   int m_gpuCount = 0;
 };

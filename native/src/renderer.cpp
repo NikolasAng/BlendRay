@@ -82,17 +82,22 @@ bool ComputeRenderer::init(const std::string& shaderDir, std::string& errOut) {
   glf.BindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, m_ssbo);
 
   glGenTextures(1, &m_accumTex);
+  glf.GenQueries(1, &m_tileTimerQuery);
   resize(1280, 720, 1.0f);
   return true;
 }
 
 void ComputeRenderer::shutdown() {
+  if (m_tileTimerQuery) glf.DeleteQueries(1, &m_tileTimerQuery);
+  if (m_exportFbo) glf.DeleteFramebuffers(1, &m_exportFbo);
+  if (m_exportTex) glDeleteTextures(1, &m_exportTex);
   if (m_compProg) glf.DeleteProgram(m_compProg);
   if (m_dispProg) glf.DeleteProgram(m_dispProg);
   if (m_vao) glf.DeleteVertexArrays(1, &m_vao);
   if (m_ssbo) glf.DeleteBuffers(1, &m_ssbo);
   if (m_accumTex) glDeleteTextures(1, &m_accumTex);
-  m_compProg = m_dispProg = m_vao = m_ssbo = m_accumTex = 0;
+  m_compProg = m_dispProg = m_vao = m_ssbo = m_accumTex = m_exportFbo = m_exportTex = m_tileTimerQuery = 0;
+  m_exportW = m_exportH = 0;
 }
 
 void ComputeRenderer::resize(int winW, int winH, float scale) {
@@ -109,6 +114,7 @@ void ComputeRenderer::resize(int winW, int winH, float scale) {
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
   m_sample = 0;
   m_subTile = 0;
+  m_tileGrid = m_forceNoTile ? 1 : 8;
 }
 
 void ComputeRenderer::uploadScene(const SceneState& state) {
@@ -121,12 +127,21 @@ void ComputeRenderer::uploadScene(const SceneState& state) {
   }
   m_sample = 0;
   m_subTile = 0;
+  m_tileGrid = m_forceNoTile ? 1 : 8;
 }
 
-void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int winW, int winH, float panelOffsetPx, bool interacting) {
+void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int winW, int winH, float panelOffsetPx, bool interacting, bool renderDisplay) {
   const Settings& G = state.G;
-  float effScale = (!G.modelMode && interacting && G.interactivePreview) ? std::min(G.renderScale, 0.5f) : G.renderScale;
+  float effScale = (interacting && (G.modelMode ? (m_tileGrid > 1) : G.interactivePreview))
+                   ? std::min(G.renderScale, 0.5f) : G.renderScale;
   resize(winW, winH, effScale);
+
+  if (G.modelMode != m_prevModelMode) {
+    m_prevModelMode = G.modelMode;
+    m_sample = 0;
+    m_subTile = 0;
+    m_tileGrid = m_forceNoTile ? 1 : 8;
+  }
 
   if (state.sceneDirty) {
     uploadScene(state);
@@ -140,6 +155,7 @@ void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int 
   }
 
   int maxS = G.modelMode ? 1 : (interacting ? 1 : std::max(1, G.maxSamples));
+  m_lastDispatchMs = 0.0;
   if (m_sample < maxS) {
     constexpr float D2R = 3.14159265359f / 180.0f;
     float e = G.el * D2R, a = G.az * D2R;
@@ -151,8 +167,9 @@ void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int 
     int bounces = (interacting || m_sample == 0) ? std::min(2, G.bounces) : G.bounces;
     float offScaled = panelOffsetPx * ((float)m_w / std::max(1, winW));
 
-    // Sample 0 is always full-screen (never leaves black tiles), subsequent samples use 2x2 tiling
-    bool tiled = (!G.modelMode && !interacting && m_sample > 0);
+    // Adaptive time-budgeted tiling (applies to Model mode, Render sample 0, and Render accumulation)
+    int grid = m_forceNoTile ? 1 : std::clamp(m_tileGrid, 1, 16);
+    bool tiled = (grid > 1);
     int tileIdx = tiled ? m_subTile : -1;
 
     glf.UseProgram(m_compProg);
@@ -170,6 +187,7 @@ void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int 
     glf.Uniform1i(U("uModelMode"), G.modelMode ? 1 : 0);
     glf.Uniform1i(U("uOrtho"), G.ortho ? 1 : 0);
     glf.Uniform1i(U("uTileIdx"), tileIdx);
+    glf.Uniform1i(U("uTileGrid"), grid);
     glf.Uniform2f(U("uRes"), (float)m_w, (float)m_h);
     glf.Uniform2f(U("uOff"), offScaled, 0.0f);
     glf.Uniform3f(U("uCam"), C.P.x, C.P.y, C.P.z);
@@ -190,32 +208,112 @@ void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int 
     glf.Uniform3f(U("uPtCol"), ptCol.x, ptCol.y, ptCol.z);
     glf.Uniform1f(U("uPtI"), G.ptLightIntensity);
 
-    int dispW = tiled ? ((m_w + 1) / 2) : m_w;
-    int dispH = tiled ? ((m_h + 1) / 2) : m_h;
+    int dispW = tiled ? ((m_w + grid - 1) / grid) : m_w;
+    int dispH = tiled ? ((m_h + grid - 1) / grid) : m_h;
+    glf.BeginQuery(GL_TIME_ELAPSED, m_tileTimerQuery);
     glf.DispatchCompute((dispW + 7) / 8, (dispH + 7) / 8, 1);
     glf.MemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_FETCH_BARRIER_BIT);
+    glf.EndQuery(GL_TIME_ELAPSED);
+    if (tiled || !renderDisplay) glFinish();
 
+    GLuint64 ns = 0;
+    glf.GetQueryObjectui64v(m_tileTimerQuery, GL_QUERY_RESULT, &ns);
+    double dtMs = (double)ns / 1e6;
+    m_lastDispatchMs = dtMs;
+
+    int totalTiles = grid * grid;
+    bool finishedSample = true;
     if (tiled) {
       m_subTile++;
-      if (m_subTile >= 4) {
+      if (m_subTile >= totalTiles) {
         m_subTile = 0;
         m_sample++;
+        finishedSample = true;
+      } else {
+        finishedSample = false;
       }
     } else {
       m_sample++;
+      finishedSample = true;
+    }
+
+    // Adjust adaptive tile grid smoothly with hysteresis
+    if (!m_forceNoTile) {
+      double budget = (double)clampf(G.tileBudgetMs, 50.0f, 500.0f);
+      if (dtMs > budget * 1.15 && m_tileGrid < 16) {
+        // Emergency split mid-sample if single tile overshoots budget significantly
+        m_tileGrid = std::min(16, m_tileGrid * 2);
+        m_subTile = 0;
+      } else if (finishedSample) {
+        double estFullMs = dtMs * (double)(grid * grid);
+        if (dtMs > budget * 0.90 && m_tileGrid < 16) {
+          m_tileGrid = std::min(16, m_tileGrid * 2);
+        } else if (m_tileGrid > 1 && (G.modelMode || m_sample >= 2)) {
+          int nextGrid = std::max(1, m_tileGrid / 2);
+          double nextTileEst = estFullMs / (double)(nextGrid * nextGrid);
+          if (nextTileEst < budget * 0.65) {
+            m_tileGrid = nextGrid;
+          }
+        }
+      }
     }
   }
 
   // Display pass
-  glViewport(0, 0, winW, winH);
+  if (renderDisplay) {
+    glViewport(0, 0, winW, winH);
+    glf.UseProgram(m_dispProg);
+    glf.ActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, m_accumTex);
+    glf.Uniform1i(glf.GetUniformLocation(m_dispProg, "uTex"), 0);
+    glf.Uniform1i(glf.GetUniformLocation(m_dispProg, "uDenoise"), (G.denoiser && !interacting && !G.modelMode) ? 1 : 0);
+    glf.Uniform2f(glf.GetUniformLocation(m_dispProg, "uRes"), (float)winW, (float)winH);
+    glf.BindVertexArray(m_vao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+  }
+}
+
+bool ComputeRenderer::renderAccumToPng(const std::string& path, bool denoise) {
+  if (m_w < 1 || m_h < 1 || !m_accumTex) return false;
+  if (!m_exportFbo) glf.GenFramebuffers(1, &m_exportFbo);
+  if (!m_exportTex) glGenTextures(1, &m_exportTex);
+  if (m_exportW != m_w || m_exportH != m_h) {
+    m_exportW = m_w;
+    m_exportH = m_h;
+    glBindTexture(GL_TEXTURE_2D, m_exportTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, m_exportW, m_exportH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  }
+
+  glf.BindFramebuffer(GL_FRAMEBUFFER, m_exportFbo);
+  glf.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_exportTex, 0);
+  if (glf.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+    glf.BindFramebuffer(GL_FRAMEBUFFER, 0);
+    return false;
+  }
+
+  glViewport(0, 0, m_exportW, m_exportH);
   glf.UseProgram(m_dispProg);
   glf.ActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, m_accumTex);
   glf.Uniform1i(glf.GetUniformLocation(m_dispProg, "uTex"), 0);
-  glf.Uniform1i(glf.GetUniformLocation(m_dispProg, "uDenoise"), (G.denoiser && !interacting && !G.modelMode) ? 1 : 0);
-  glf.Uniform2f(glf.GetUniformLocation(m_dispProg, "uRes"), (float)winW, (float)winH);
+  glf.Uniform1i(glf.GetUniformLocation(m_dispProg, "uDenoise"), denoise ? 1 : 0);
+  glf.Uniform2f(glf.GetUniformLocation(m_dispProg, "uRes"), (float)m_exportW, (float)m_exportH);
   glf.BindVertexArray(m_vao);
   glDrawArrays(GL_TRIANGLES, 0, 3);
+  glFinish();
+
+  std::vector<uint8_t> pixels(m_exportW * m_exportH * 4);
+  glReadPixels(0, 0, m_exportW, m_exportH, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+  glf.BindFramebuffer(GL_FRAMEBUFFER, 0);
+
+  std::vector<uint8_t> flipped(m_exportW * m_exportH * 4);
+  int stride = m_exportW * 4;
+  for (int y = 0; y < m_exportH; y++) {
+    std::copy_n(pixels.data() + (m_exportH - 1 - y) * stride, stride, flipped.data() + y * stride);
+  }
+  return stbi_write_png(path.c_str(), m_exportW, m_exportH, 4, flipped.data(), stride) != 0;
 }
 
 bool ComputeRenderer::savePng(const std::string& path, int winW, int winH) {

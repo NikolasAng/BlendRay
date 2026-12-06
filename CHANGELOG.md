@@ -3,6 +3,9 @@
 All notable changes to BlendRay are documented in this file.
 
 ## [Unreleased]
+### Added
+- Headless `--bench` CLI harness (`--no-tile`, `--budget`, `--out`, `--ref`, `--tol`, `--json`) with offscreen FBO rendering, GPU `GL_TIME_ELAPSED` timer queries, deterministic 300-stroke stress scene (`stress300`), and PNG MAD regression comparison.
+- Time-budgeted adaptive tiling (`250 ms` default, `500 ms` hard max, conservative `8x8` initial grid with hysteresis) applied to both Render mode (including sample 0) and Model mode with `glFinish()` per tile.
 
 ## [0.1.0-phase0] - 2026-12-06
 ### Added

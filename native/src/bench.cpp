@@ -1,0 +1,440 @@
+#include "bench.h"
+#include "gl_loader.h"
+#include "renderer.h"
+#include "schematics.h"
+#include "stb_image.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <vector>
+
+namespace fs = std::filesystem;
+
+static uint32_t xorshift32(uint32_t& s) {
+  s ^= s << 13;
+  s ^= s >> 17;
+  s ^= s << 5;
+  return s;
+}
+
+static float rand01(uint32_t& s) {
+  return (xorshift32(s) & 0xFFFFFF) / float(0x1000000);
+}
+
+void buildStress300Scene(SceneState& state) {
+  state.ops.clear();
+  uint32_t rng = 0x5EED300u;
+
+  // 8 top-level groups + ~36 child strokes each + root arrayed/curve hero shapes = exact 300 strokes
+  static const int NUM_GROUPS = 8;
+  std::vector<int> groupIds;
+  for (int g = 0; g < NUM_GROUPS; g++) {
+    Shape grp = state.mk("Cluster_" + std::to_string(g), SHAPE_GROUP);
+    float ang = g * (6.2831853f / NUM_GROUPS);
+    float rad = 3.2f + (g % 2) * 1.4f;
+    grp.pos = {std::cos(ang) * rad, -0.35f + (g % 3) * 0.45f, std::sin(ang) * rad};
+    grp.rot = {0.0f, (g * 45.0f), (g % 2 == 0) ? 10.0f : -10.0f};
+    state.ops.push_back(grp);
+    groupIds.push_back(grp.id);
+  }
+
+  static const int PRIM_POOL[] = {
+    SHAPE_SPHERE, SHAPE_BOX, SHAPE_TORUS, SHAPE_CYLINDER,
+    SHAPE_CAPSULE, SHAPE_CONE, SHAPE_ELLIPSOID, SHAPE_HEXPRISM, SHAPE_TRAPEZOID
+  };
+  static const uint32_t PALETTE[] = {
+    0xd6453a, 0xe59a4a, 0x3b86d1, 0x4ca85a, 0xc8d2de, 0x8f5b34, 0x8a5ce6, 0x2ec4b6
+  };
+
+  // Fill to 292 strokes via child primitives inside the 8 groups
+  int idx = 0;
+  while ((int)state.ops.size() < 292) {
+    int gIdx = idx % NUM_GROUPS;
+    int prim = PRIM_POOL[idx % 9];
+    Shape s = state.mk("S_" + std::to_string(idx), prim);
+    s.parentId = groupIds[gIdx];
+    float localR = 0.25f + rand01(rng) * 1.15f;
+    float localA = rand01(rng) * 6.2831853f;
+    s.pos = {std::cos(localA) * localR, (rand01(rng) - 0.5f) * 1.3f, std::sin(localA) * localR};
+    s.rot = {rand01(rng) * 90.0f - 45.0f, rand01(rng) * 180.0f - 90.0f, rand01(rng) * 90.0f - 45.0f};
+    float sc = 0.14f + rand01(rng) * 0.26f;
+    s.size = {sc, sc * (0.7f + rand01(rng) * 0.8f), sc * (0.6f + rand01(rng) * 0.7f)};
+    s.rnd = (prim == SHAPE_BOX || prim == SHAPE_TRAPEZOID || prim == SHAPE_HEXPRISM) ? 0.02f : 0.0f;
+    s.trapTopWidth = sc * 0.45f;
+
+    // Mixed CSG operations: ~65% Union, ~15% Subtract, ~10% Paint, ~10% Intersect (only on first non-root)
+    int opRoll = idx % 20;
+    if (idx > NUM_GROUPS && opRoll == 5) {
+      s.op = CSG_SUBTRACT;
+      s.k = 0.03f;
+    } else if (idx > NUM_GROUPS && opRoll == 11) {
+      s.op = CSG_PAINT;
+      s.k = 0.15f;
+    } else if (idx > NUM_GROUPS && opRoll == 17) {
+      s.op = CSG_INTERSECT;
+      s.size = s.size * 1.8f;
+      s.k = 0.04f;
+    } else {
+      s.op = CSG_UNION;
+      s.k = (idx % 4 == 0) ? 0.06f : 0.0f;
+    }
+
+    s.col = SceneState::hexCol(PALETTE[idx % 8]);
+    s.roughness = 0.15f + rand01(rng) * 0.70f;
+    s.metallic = (idx % 5 == 0) ? 0.88f : 0.0f;
+    if (idx % 13 == 0) s.transmission = 0.75f;
+    if (idx % 19 == 0) { s.emission = 4.0f; s.emissiveCol = s.col; }
+    state.ops.push_back(s);
+    idx++;
+  }
+
+  // Remaining 8 hero shapes (arrays + curves + center pedestal) = exact 300 strokes
+  {
+    Shape s = state.mk("Center Plinth", SHAPE_CYLINDER);
+    s.pos = {0, -0.78f, 0}; s.size = {1.5f, 0.22f, 1.5f};
+    s.col = SceneState::hexCol(0x282d38); s.roughness = 0.35f; s.metallic = 0.4f;
+    state.ops.push_back(s);
+  }
+  {
+    Shape s = state.mk("Radial Pillars", SHAPE_HEXPRISM);
+    s.pos = {1.85f, -0.25f, 0}; s.size = {0.14f, 0.52f, 0.14f}; s.rnd = 0.02f;
+    s.arrayMode = 2; s.arrayCount = 8;
+    s.col = SceneState::hexCol(0xd4a448); s.roughness = 0.22f; s.metallic = 0.90f;
+    state.ops.push_back(s);
+  }
+  {
+    Shape s = state.mk("Linear Fin Array", SHAPE_BOX);
+    s.pos = {0, 0.35f, -1.8f}; s.size = {0.06f, 0.24f, 0.28f}; s.rnd = 0.015f;
+    s.arrayMode = 1; s.arrayCount = 6; s.arraySpacing = 0.32f;
+    s.col = SceneState::hexCol(0xc8d2de); s.roughness = 0.28f; s.metallic = 0.82f;
+    state.ops.push_back(s);
+  }
+  for (int c = 0; c < 5; c++) {
+    Shape s = state.mk("Spline_" + std::to_string(c), SHAPE_CURVE);
+    s.curveCount = 5;
+    float zOff = (c - 2) * 0.65f;
+    s.pos = {0.0f, 0.2f + (c % 2) * 0.35f, zOff};
+    s.cp[0] = {-1.1f, -0.2f, 0}; s.cp[1] = {-0.55f, 0.45f, 0.2f}; s.cp[2] = {0.0f, -0.25f, -0.2f};
+    s.cp[3] = {0.55f, 0.45f, 0.2f}; s.cp[4] = {1.1f, -0.2f, 0};
+    for (int p = 0; p < 5; p++) s.cr[p] = 0.055f;
+    s.col = SceneState::hexCol(PALETTE[c]); s.roughness = 0.25f; s.clearcoat = 0.7f;
+    state.ops.push_back(s);
+  }
+
+  state.G.groundMode = 1;
+  state.G.bounces = 4;
+  state.cam = {0.58f, 0.42f, 11.5f, {0.0f, 0.0f, 0.0f}};
+  state.selId = state.ops.empty() ? -1 : state.ops[0].id;
+  state.lastSnap = state.ops;
+  state.undoStack.clear();
+  state.redoStack.clear();
+  state.sceneDirty = state.renderDirty = true;
+}
+
+bool loadBenchScene(const std::string& sceneArg, SceneState& state, TextureBank& texBank, std::string& errOut) {
+  (void)texBank;
+  if (sceneArg == "bed") {
+    state.ops.clear();
+    state.G = Settings{};
+    spawnSchematic(state, 4, {0.0f, 0.0f, 0.0f}); // 4 = Bed
+    state.G.groundMode = 5;
+    state.G.backdropColor = SceneState::hexCol(0xc9934c);
+    state.G.bounces = 4;
+    state.cam = {0.62f, 0.34f, 4.4f, {0.0f, -0.35f, 0.0f}};
+    state.sceneDirty = state.renderDirty = true;
+    return true;
+  }
+  if (sceneArg == "stress300") {
+    buildStress300Scene(state);
+    return true;
+  }
+  if (sceneArg == "tokamak") {
+    state.loadPresetTokamak();
+    return true;
+  }
+  errOut = "Unknown bench scene: " + sceneArg;
+  return false;
+}
+
+bool comparePngMad(const std::string& imgA, const std::string& imgB, double& outMad, std::string& errOut) {
+  int w1 = 0, h1 = 0, c1 = 0;
+  int w2 = 0, h2 = 0, c2 = 0;
+  stbi_set_flip_vertically_on_load(0);
+  unsigned char* p1 = stbi_load(imgA.c_str(), &w1, &h1, &c1, 3);
+  unsigned char* p2 = stbi_load(imgB.c_str(), &w2, &h2, &c2, 3);
+  if (!p1 || !p2) {
+    if (p1) stbi_image_free(p1);
+    if (p2) stbi_image_free(p2);
+    errOut = "Failed to load comparison PNGs (" + imgA + ", " + imgB + ")";
+    return false;
+  }
+  if (w1 != w2 || h1 != h2) {
+    stbi_image_free(p1);
+    stbi_image_free(p2);
+    errOut = "Image resolution mismatch in comparePngMad";
+    return false;
+  }
+  double sum = 0.0;
+  size_t count = (size_t)w1 * (size_t)h1 * 3;
+  for (size_t i = 0; i < count; i++) {
+    sum += std::abs((int)p1[i] - (int)p2[i]);
+  }
+  outMad = sum / (double)count;
+  stbi_image_free(p1);
+  stbi_image_free(p2);
+  return true;
+}
+
+static double medianOf(std::vector<double> v) {
+  if (v.empty()) return 0.0;
+  std::sort(v.begin(), v.end());
+  size_t n = v.size();
+  return (n % 2 == 1) ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
+}
+
+static std::string queryGitCommit() {
+  std::string out = "unknown";
+  FILE* fp = _popen("git rev-parse --short HEAD 2>nul", "r");
+  if (fp) {
+    char buf[64] = {};
+    if (std::fgets(buf, sizeof(buf), fp)) {
+      out = buf;
+      while (!out.empty() && (out.back() == '\n' || out.back() == '\r' || out.back() == ' ')) out.pop_back();
+    }
+    _pclose(fp);
+  }
+  return out.empty() ? "unknown" : out;
+}
+
+static std::string jsonEsc(const std::string& s) {
+  std::string o;
+  for (char c : s) {
+    if (c == '\\') o += "\\\\";
+    else if (c == '"') o += "\\\"";
+    else o += c;
+  }
+  return o;
+}
+
+int runBenchCli(int argc, char** argv, const std::string& exeDir) {
+  std::string scene = "bed";
+  int width = 1920, height = 1080, samples = 8;
+  std::string outPng, refPng, jsonPath;
+  double tol = 1.5;
+  bool forceNoTile = false;
+  float tileBudgetMs = 250.0f;
+
+  int posIdx = 0;
+  for (int i = 1; i < argc; i++) {
+    std::string a = argv[i];
+    if (a == "--bench") continue;
+    if (a == "--no-tile") { forceNoTile = true; continue; }
+    if (a == "--budget" && i + 1 < argc) { tileBudgetMs = clampf((float)std::atof(argv[++i]), 50.0f, 500.0f); continue; }
+    if (a == "--out" && i + 1 < argc) { outPng = argv[++i]; continue; }
+    if (a == "--ref" && i + 1 < argc) { refPng = argv[++i]; continue; }
+    if (a == "--json" && i + 1 < argc) { jsonPath = argv[++i]; continue; }
+    if (a == "--tol" && i + 1 < argc) { tol = std::atof(argv[++i]); continue; }
+
+    if (posIdx == 0) scene = a;
+    else if (posIdx == 1) {
+      size_t xPos = a.find('x');
+      if (xPos == std::string::npos) xPos = a.find('X');
+      if (xPos != std::string::npos) {
+        width = std::max(64, std::atoi(a.substr(0, xPos).c_str()));
+        height = std::max(64, std::atoi(a.substr(xPos + 1).c_str()));
+      }
+    } else if (posIdx == 2) {
+      samples = std::max(1, std::atoi(a.c_str()));
+    }
+    posIdx++;
+  }
+
+  if (outPng.empty()) {
+    std::string safeName = fs::path(scene).stem().string();
+    outPng = "bench/output/" + safeName + "_" + std::to_string(width) + "x" + std::to_string(height) + ".png";
+  }
+  if (!fs::path(outPng).parent_path().empty()) {
+    std::error_code ec;
+    fs::create_directories(fs::path(outPng).parent_path(), ec);
+  }
+
+  if (!glfwInit()) {
+    std::fprintf(stderr, "glfwInit failed in --bench\n");
+    return 1;
+  }
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 6);
+  glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+  glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+
+  GLFWwindow* win = glfwCreateWindow(64, 64, "BlendRay Bench", nullptr, nullptr);
+  if (!win) {
+    std::fprintf(stderr, "Failed to create hidden GL 4.6 context\n");
+    glfwTerminate();
+    return 1;
+  }
+  glfwMakeContextCurrent(win);
+  glfwSwapInterval(0); // VSync OFF
+
+  if (!loadGL46()) {
+    std::fprintf(stderr, "loadGL46 failed in --bench\n");
+    glfwDestroyWindow(win);
+    glfwTerminate();
+    return 1;
+  }
+
+  ComputeRenderer renderer;
+  std::string err;
+  if (!renderer.init(exeDir + "/shaders", err)) {
+    std::fprintf(stderr, "Renderer init error: %s\n", err.c_str());
+    glfwDestroyWindow(win);
+    glfwTerminate();
+    return 1;
+  }
+  TextureBank texBank;
+  texBank.init();
+
+  SceneState state;
+  if (!loadBenchScene(scene, state, texBank, err)) {
+    std::fprintf(stderr, "%s\n", err.c_str());
+    texBank.shutdown();
+    renderer.shutdown();
+    glfwDestroyWindow(win);
+    glfwTerminate();
+    return 1;
+  }
+
+  state.G.renderScale = 1.0f;
+  state.G.interactivePreview = false;
+  state.G.tileBudgetMs = tileBudgetMs;
+  renderer.setForceNoTile(forceNoTile);
+
+  double maxSingleDispatchMs = 0.0;
+  auto runOneFullPass = [&](double& outPassMs) {
+    int startSmp = renderer.frameCount();
+    int safety = 0;
+    double sumMs = 0.0;
+    while (renderer.frameCount() == startSmp && safety < 512) {
+      renderer.render(state, texBank, width, height, 0.0f, false, false);
+      double dt = renderer.lastDispatchMs();
+      sumMs += dt;
+      maxSingleDispatchMs = std::max(maxSingleDispatchMs, dt);
+      safety++;
+    }
+    outPassMs = sumMs;
+  };
+
+  // ---- 1. Model Mode Benchmark (3 warm-up + 7 timed frames) ----
+  state.G.modelMode = true;
+  state.sceneDirty = state.renderDirty = true;
+  for (int i = 0; i < 3; i++) {
+    renderer.resetAccum();
+    state.renderDirty = true;
+    double dummy = 0.0;
+    runOneFullPass(dummy);
+  }
+
+  std::vector<double> modelMs;
+  for (int i = 0; i < 7; i++) {
+    renderer.resetAccum();
+    state.renderDirty = true;
+    double passMs = 0.0;
+    runOneFullPass(passMs);
+    modelMs.push_back(passMs);
+  }
+  int finalModelGrid = renderer.currentTileGrid();
+  double medModelMs = medianOf(modelMs);
+  double modelFps = medModelMs > 0.0 ? (1000.0 / medModelMs) : 0.0;
+
+  // ---- 2. Render Mode Benchmark (2 warm-up full samples + <samples> timed full samples) ----
+  state.G.modelMode = false;
+  state.G.maxSamples = samples + 16;
+  renderer.resetAccum();
+  state.renderDirty = true;
+
+  for (int w = 0; w < 2; w++) {
+    double dummy = 0.0;
+    runOneFullPass(dummy);
+  }
+
+  std::vector<double> renderMs;
+  for (int s = 0; s < samples; s++) {
+    double passMs = 0.0;
+    runOneFullPass(passMs);
+    renderMs.push_back(passMs);
+  }
+  int finalRenderGrid = renderer.currentTileGrid();
+  double medRenderMs = medianOf(renderMs);
+  double samplesPerSec = medRenderMs > 0.0 ? (1000.0 / medRenderMs) : 0.0;
+
+  // Save accumulated image via offscreen display pass
+  bool savedOk = renderer.renderAccumToPng(outPng, state.G.denoiser);
+
+  double mad = -1.0;
+  bool refOk = true;
+  if (!refPng.empty()) {
+    std::string cmpErr;
+    if (!comparePngMad(outPng, refPng, mad, cmpErr)) {
+      std::fprintf(stderr, "Compare error: %s\n", cmpErr.c_str());
+      refOk = false;
+    } else if (mad > tol) {
+      refOk = false;
+    }
+  }
+
+  const char* glRend = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+  const char* glVer = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+  std::string commit = queryGitCommit();
+
+  std::ostringstream js;
+  js.precision(4);
+  js << std::fixed;
+  js << "{\n";
+  js << "  \"scene\": \"" << jsonEsc(scene) << "\",\n";
+  js << "  \"strokes\": " << state.ops.size() << ",\n";
+  js << "  \"resolution\": \"" << width << "x" << height << "\",\n";
+  js << "  \"samples\": " << samples << ",\n";
+  js << "  \"model_ms_per_frame\": " << medModelMs << ",\n";
+  js << "  \"model_fps\": " << modelFps << ",\n";
+  js << "  \"render_ms_per_sample\": " << medRenderMs << ",\n";
+  js << "  \"render_samples_per_sec\": " << samplesPerSec << ",\n";
+  js << "  \"tiled\": " << (!forceNoTile ? "true" : "false") << ",\n";
+  js << "  \"tile_budget_ms\": " << tileBudgetMs << ",\n";
+  js << "  \"final_model_tile_grid\": " << finalModelGrid << ",\n";
+  js << "  \"final_render_tile_grid\": " << finalRenderGrid << ",\n";
+  js << "  \"max_single_dispatch_ms\": " << maxSingleDispatchMs << ",\n";
+  js << "  \"gpu\": \"" << jsonEsc(glRend ? glRend : "unknown") << "\",\n";
+  js << "  \"driver\": \"" << jsonEsc(glVer ? glVer : "unknown") << "\",\n";
+  js << "  \"commit\": \"" << jsonEsc(commit) << "\",\n";
+  js << "  \"output_png\": \"" << jsonEsc(outPng) << "\"";
+  if (mad >= 0.0) {
+    js << ",\n  \"mad_vs_ref\": " << mad << ",\n  \"tol\": " << tol << ",\n  \"regression_pass\": " << (refOk ? "true" : "false");
+  }
+  js << "\n}\n";
+
+  std::string jsonStr = js.str();
+  std::printf("%s", jsonStr.c_str());
+  if (!jsonPath.empty()) {
+    if (!fs::path(jsonPath).parent_path().empty()) {
+      std::error_code ec;
+      fs::create_directories(fs::path(jsonPath).parent_path(), ec);
+    }
+    std::ofstream ofs(jsonPath);
+    if (ofs) ofs << jsonStr;
+  }
+
+  texBank.shutdown();
+  renderer.shutdown();
+  glfwDestroyWindow(win);
+  glfwTerminate();
+
+  if (!savedOk) {
+    std::fprintf(stderr, "Failed to write output PNG: %s\n", outPng.c_str());
+    return 1;
+  }
+  return refOk ? 0 : 2;
+}

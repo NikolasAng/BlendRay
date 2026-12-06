@@ -6,12 +6,14 @@
 #include "textures.h"
 #include "renderer.h"
 #include "exporter.h"
+#include "bench.h"
 #include "ui.h"
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
 #include <cstdio>
 #include <cmath>
+#include <cstring>
 #include <string>
 
 // Request discrete GPU (AMD RX 7600 / NVIDIA) on Windows hybrid graphics
@@ -28,7 +30,13 @@ static std::string getExeDir() {
   return pos != std::string::npos ? s.substr(0, pos) : ".";
 }
 
-int main() {
+int main(int argc, char** argv) {
+  for (int i = 1; i < argc; i++) {
+    if (std::strcmp(argv[i], "--bench") == 0) {
+      return runBenchCli(argc, argv, getExeDir());
+    }
+  }
+
   if (!glfwInit()) {
     MessageBoxA(nullptr, "Failed to initialize GLFW.", "RayField", MB_ICONERROR);
     return 1;

@@ -38,7 +38,7 @@ layout(binding = 4) uniform sampler2DArray uDec;
 #define PI 3.14159265359
 #define TAU 6.28318530718
 
-uniform int uN, uB, uGroundMode, uModelMode, uOrtho, uTileIdx;
+uniform int uN, uB, uGroundMode, uModelMode, uOrtho, uTileIdx, uTileGrid;
 uniform vec2 uRes, uOff;
 uniform vec3 uCam, uTarget, uSun, uSunCol, uGroundCol, uBackdropCol;
 uniform float uF, uFocal, uOrthoScale, uSunI, uSky, uDofAper, uDofFocus;
@@ -684,9 +684,9 @@ float schlick(float cosTheta, float f0) {
 
 void main() {
   ivec2 px = ivec2(gl_GlobalInvocationID.xy);
-  // In Render mode, trace a 2x2 interleaved checkerboard (1/4 of screen per frame) so Windows stays 60 FPS responsive!
-  if (uTileIdx >= 0) {
-    px = px * 2 + ivec2(uTileIdx & 1, (uTileIdx >> 1) & 1);
+  // Time-budgeted adaptive interleaved tiling (1..16x16 grid per sample/frame)
+  if (uTileGrid > 1 && uTileIdx >= 0) {
+    px = px * uTileGrid + ivec2(uTileIdx % uTileGrid, uTileIdx / uTileGrid);
   }
   if (px.x >= int(uRes.x) || px.y >= int(uRes.y)) return;
 
