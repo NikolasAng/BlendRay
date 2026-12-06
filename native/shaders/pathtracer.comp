@@ -416,8 +416,9 @@ float evalShapeDist(const GpuShape sh, vec3 p, out vec3 q0Out) {
   } else if (t < 2.5) {
     d = length(vec2(length(q.xz) - s.x, q.y)) - s.y;
   } else if (t < 3.5) {
-    vec2 w = vec2(length(q.xz) - s.x, abs(q.y) - s.y);
-    d = min(max(w.x, w.y), 0.0) + length(max(w, 0.0));
+    float rv = min(rndV, max(0.0, min(s.x, s.y) - 0.005));
+    vec2 w = vec2(length(q.xz) - (s.x - rv), abs(q.y) - (s.y - rv));
+    d = min(max(w.x, w.y), 0.0) + length(max(w, 0.0)) - rv;
   } else if (t < 4.5) {
     q.y -= clamp(q.y, -s.y, s.y);
     d = length(q) - s.x;

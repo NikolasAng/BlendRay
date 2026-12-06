@@ -4,6 +4,7 @@ All notable changes to BlendRay are documented in this file.
 
 ## [Unreleased]
 ### Fixed
+- Added `Round` (`rnd`) bevel radius support to `SHAPE_CYLINDER` on both GPU (`pathtracer.comp`) and CPU (`exporter.cpp`).
 - Removed artificial `min(2, bounces)` cap on stationary sample 0 in Render mode (`renderer.cpp`).
 - Eliminated 32-bit PCG seed overflow at high sample counts via 3-way hash mixing (`pathtracer.comp`).
 - Replaced approximate `pow(2.2)` / `pow(1/2.2)` sRGB conversions with exact IEC 61966-2-1 transfer functions (`math3d.h`, `display.frag`).

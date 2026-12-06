@@ -266,8 +266,9 @@ static CpuHit evalFlat(const std::vector<FlatEntry>& flat, Vec3 p, int* outPick 
     }
     else if (o.type == SHAPE_TORUS) d = std::hypot(std::hypot(q.x, q.z) - s.x, q.y) - s.y;
     else if (o.type == SHAPE_CYLINDER) {
-      float a = std::hypot(q.x, q.z) - s.x, b = std::abs(q.y) - s.y;
-      d = std::min(std::max(a, b), 0.0f) + std::hypot(std::max(a, 0.0f), std::max(b, 0.0f));
+      float rv = std::min(o.rnd, std::max(0.0f, std::min(s.x, s.y) - 0.005f));
+      float a = std::hypot(q.x, q.z) - (s.x - rv), b = std::abs(q.y) - (s.y - rv);
+      d = std::min(std::max(a, b), 0.0f) + std::hypot(std::max(a, 0.0f), std::max(b, 0.0f)) - rv;
     }
     else if (o.type == SHAPE_CAPSULE) { q.y -= clampf(q.y, -s.y, s.y); d = vLen(q) - s.x; }
     else if (o.type == SHAPE_CONE) d = sdConeCpu(q, std::max(s.x - o.rnd, 0.01f), std::max(s.y - o.rnd, 0.01f)) - o.rnd;
