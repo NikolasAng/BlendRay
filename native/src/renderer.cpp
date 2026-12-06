@@ -15,11 +15,15 @@ static std::string readTextFile(const std::string& path) {
   return ss.str();
 }
 
-GLuint ComputeRenderer::compileShader(GLenum type, const std::string& path, std::string& errOut) {
+GLuint ComputeRenderer::compileShader(GLenum type, const std::string& path, std::string& errOut, const std::string& extraDefine) {
   std::string src = readTextFile(path);
   if (src.empty()) {
     errOut = "Could not open shader file: " + path;
     return 0;
+  }
+  if (!extraDefine.empty()) {
+    size_t nl = src.find('\n');
+    if (nl != std::string::npos) src.insert(nl + 1, extraDefine + "\n");
   }
   GLuint sh = glf.CreateShader(type);
   const char* csrc = src.c_str();
@@ -42,21 +46,26 @@ GLuint ComputeRenderer::compileShader(GLenum type, const std::string& path, std:
 bool ComputeRenderer::init(const std::string& shaderDir, std::string& errOut) {
   m_shaderDir = shaderDir;
   m_gpuReset = false;
-  GLuint cs = compileShader(GL_COMPUTE_SHADER, shaderDir + "/pathtracer.comp", errOut);
-  if (!cs) return false;
-  m_compProg = glf.CreateProgram();
-  glf.AttachShader(m_compProg, cs);
-  glf.LinkProgram(m_compProg);
-  glf.DeleteShader(cs);
-  GLint ok = 0;
-  glf.GetProgramiv(m_compProg, GL_LINK_STATUS, &ok);
-  if (!ok) {
-    GLint len = 0; glf.GetProgramiv(m_compProg, GL_INFO_LOG_LENGTH, &len);
-    std::string log(len > 0 ? len : 1, '\0');
-    glf.GetProgramInfoLog(m_compProg, len, nullptr, log.data());
-    errOut = "Compute link error:\n" + log;
-    return false;
-  }
+  auto linkCompute = [&](const std::string& def, GLuint& outProg) -> bool {
+    GLuint cs = compileShader(GL_COMPUTE_SHADER, shaderDir + "/pathtracer.comp", errOut, def);
+    if (!cs) return false;
+    outProg = glf.CreateProgram();
+    glf.AttachShader(outProg, cs);
+    glf.LinkProgram(outProg);
+    glf.DeleteShader(cs);
+    GLint ok = 0;
+    glf.GetProgramiv(outProg, GL_LINK_STATUS, &ok);
+    if (!ok) {
+      GLint len = 0; glf.GetProgramiv(outProg, GL_INFO_LOG_LENGTH, &len);
+      std::string log(len > 0 ? len : 1, '\0');
+      glf.GetProgramInfoLog(outProg, len, nullptr, log.data());
+      errOut = "Compute link error:\n" + log;
+      return false;
+    }
+    return true;
+  };
+  if (!linkCompute("#define MODEL_ONLY 0", m_compProg)) return false;
+  if (!linkCompute("#define MODEL_ONLY 1", m_modelCompProg)) return false;
 
   GLuint vs = compileShader(GL_VERTEX_SHADER, shaderDir + "/display.vert", errOut);
   if (!vs) return false;
@@ -68,6 +77,7 @@ bool ComputeRenderer::init(const std::string& shaderDir, std::string& errOut) {
   glf.LinkProgram(m_dispProg);
   glf.DeleteShader(vs);
   glf.DeleteShader(fs);
+  GLint ok = 0;
   glf.GetProgramiv(m_dispProg, GL_LINK_STATUS, &ok);
   if (!ok) {
     GLint len = 0; glf.GetProgramiv(m_dispProg, GL_INFO_LOG_LENGTH, &len);
@@ -91,18 +101,24 @@ bool ComputeRenderer::init(const std::string& shaderDir, std::string& errOut) {
   m_modelScaleMul = 1.0f;
   glf.GenQueries(1, &m_tileTimerQuery);
 
-  auto cu = [&](const char* n) { return glf.GetUniformLocation(m_compProg, n); };
-  m_cu.uN = cu("uN"); m_cu.uB = cu("uB"); m_cu.uGroundMode = cu("uGroundMode");
-  m_cu.uModelMode = cu("uModelMode"); m_cu.uOrtho = cu("uOrtho");
-  m_cu.uTileIdx = cu("uTileIdx"); m_cu.uTileGrid = cu("uTileGrid");
-  m_cu.uRes = cu("uRes"); m_cu.uOff = cu("uOff");
-  m_cu.uCam = cu("uCam"); m_cu.uTarget = cu("uTarget"); m_cu.uSun = cu("uSun");
-  m_cu.uSunCol = cu("uSunCol"); m_cu.uGroundCol = cu("uGroundCol"); m_cu.uBackdropCol = cu("uBackdropCol");
-  m_cu.uF = cu("uF"); m_cu.uFocal = cu("uFocal"); m_cu.uOrthoScale = cu("uOrthoScale");
-  m_cu.uSunI = cu("uSunI"); m_cu.uSky = cu("uSky");
-  m_cu.uDofAper = cu("uDofAper"); m_cu.uDofFocus = cu("uDofFocus");
-  m_cu.uPtOn = cu("uPtOn"); m_cu.uPtPos = cu("uPtPos"); m_cu.uPtCol = cu("uPtCol"); m_cu.uPtI = cu("uPtI");
-  m_cu.uMaxSteps = cu("uMaxSteps"); m_cu.uShadowsOn = cu("uShadowsOn"); m_cu.uTexturesOn = cu("uTexturesOn");
+  auto loadCompUniforms = [&](GLuint prog, CompUniforms& outU) {
+    auto cu = [&](const char* n) { return glf.GetUniformLocation(prog, n); };
+    outU.uN = cu("uN"); outU.uB = cu("uB"); outU.uGroundMode = cu("uGroundMode");
+    outU.uModelMode = cu("uModelMode"); outU.uOrtho = cu("uOrtho");
+    outU.uTileIdx = cu("uTileIdx"); outU.uTileGrid = cu("uTileGrid");
+    outU.uRes = cu("uRes"); outU.uOff = cu("uOff");
+    outU.uCam = cu("uCam"); outU.uTarget = cu("uTarget"); outU.uSun = cu("uSun");
+    outU.uSunCol = cu("uSunCol"); outU.uGroundCol = cu("uGroundCol"); outU.uBackdropCol = cu("uBackdropCol");
+    outU.uF = cu("uF"); outU.uFocal = cu("uFocal"); outU.uOrthoScale = cu("uOrthoScale");
+    outU.uSunI = cu("uSunI"); outU.uSky = cu("uSky");
+    outU.uDofAper = cu("uDofAper"); outU.uDofFocus = cu("uDofFocus");
+    outU.uPtOn = cu("uPtOn"); outU.uPtPos = cu("uPtPos"); outU.uPtCol = cu("uPtCol"); outU.uPtI = cu("uPtI");
+    outU.uRimOn = cu("uRimOn"); outU.uRimPos = cu("uRimPos"); outU.uRimCol = cu("uRimCol"); outU.uRimI = cu("uRimI");
+    outU.uFireflyClamp = cu("uFireflyClamp"); outU.uSunSoftness = cu("uSunSoftness");
+    outU.uMaxSteps = cu("uMaxSteps"); outU.uShadowsOn = cu("uShadowsOn"); outU.uTexturesOn = cu("uTexturesOn");
+  };
+  loadCompUniforms(m_compProg, m_cu);
+  loadCompUniforms(m_modelCompProg, m_mu);
 
   m_du.uTex = glf.GetUniformLocation(m_dispProg, "uTex");
   m_du.uDenoise = glf.GetUniformLocation(m_dispProg, "uDenoise");
@@ -119,15 +135,17 @@ void ComputeRenderer::shutdown() {
   if (m_exportTex) glDeleteTextures(1, &m_exportTex);
   if (m_presentTex) glDeleteTextures(1, &m_presentTex);
   if (m_compProg) glf.DeleteProgram(m_compProg);
+  if (m_modelCompProg) glf.DeleteProgram(m_modelCompProg);
   if (m_dispProg) glf.DeleteProgram(m_dispProg);
   if (m_vao) glf.DeleteVertexArrays(1, &m_vao);
   if (m_ssbo) glf.DeleteBuffers(1, &m_ssbo);
   if (m_accumTex) glDeleteTextures(1, &m_accumTex);
-  m_compProg = m_dispProg = m_vao = m_ssbo = m_accumTex = m_presentTex = m_accumFbo = m_exportFbo = m_exportTex = m_tileTimerQuery = 0;
+  m_compProg = m_modelCompProg = m_dispProg = m_vao = m_ssbo = m_accumTex = m_presentTex = m_accumFbo = m_exportFbo = m_exportTex = m_tileTimerQuery = 0;
   m_exportW = m_exportH = m_presentW = m_presentH = 0;
   m_hasPresent = false;
   m_modelScaleMul = 1.0f;
   m_cu = {};
+  m_mu = {};
   m_du = {};
 }
 
@@ -234,6 +252,7 @@ void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int 
     Vec3 gndCol = srgbToLinear(G.groundColor);
     Vec3 bgCol = srgbToLinear(G.backdropColor);
     Vec3 ptCol = srgbToLinear(G.ptLightColor);
+    Vec3 rimCol = srgbToLinear(G.rimLightColor);
     int bounces = interacting ? std::min(2, G.bounces) : G.bounces;
     float offScaled = panelOffsetPx * ((float)m_w / std::max(1, winW));
 
@@ -241,7 +260,8 @@ void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int 
     bool tiled = (grid > 1);
     int tileIdx = tiled ? m_subTile : -1;
 
-    glf.UseProgram(m_compProg);
+    const CompUniforms& cu = G.modelMode ? m_mu : m_cu;
+    glf.UseProgram(G.modelMode ? m_modelCompProg : m_compProg);
     glf.BindImageTexture(0, m_accumTex, 0, GL_FALSE, 0, GL_READ_WRITE, GL_RGBA32F);
     glf.BindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, m_ssbo);
     glf.ActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D_ARRAY, texBank.imgTex());
@@ -249,35 +269,41 @@ void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int 
     glf.ActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D_ARRAY, texBank.decTex());
     glf.ActiveTexture(GL_TEXTURE0);
 
-    glf.Uniform1i(m_cu.uN, m_gpuCount);
-    glf.Uniform1i(m_cu.uB, bounces);
-    glf.Uniform1i(m_cu.uGroundMode, G.groundMode);
-    glf.Uniform1i(m_cu.uModelMode, G.modelMode ? 1 : 0);
-    glf.Uniform1i(m_cu.uOrtho, G.ortho ? 1 : 0);
-    glf.Uniform1i(m_cu.uTileIdx, tileIdx);
-    glf.Uniform1i(m_cu.uTileGrid, grid);
-    glf.Uniform2f(m_cu.uRes, (float)m_w, (float)m_h);
-    glf.Uniform2f(m_cu.uOff, offScaled, 0.0f);
-    glf.Uniform3f(m_cu.uCam, C.P.x, C.P.y, C.P.z);
-    glf.Uniform3f(m_cu.uTarget, C.tgt.x, C.tgt.y, C.tgt.z);
-    glf.Uniform3f(m_cu.uSun, std::cos(e) * std::sin(a), std::sin(e), std::cos(e) * std::cos(a));
-    glf.Uniform3f(m_cu.uSunCol, sunCol.x, sunCol.y, sunCol.z);
-    glf.Uniform3f(m_cu.uGroundCol, gndCol.x, gndCol.y, gndCol.z);
-    glf.Uniform3f(m_cu.uBackdropCol, bgCol.x, bgCol.y, bgCol.z);
-    glf.Uniform1f(m_cu.uF, (float)m_sample);
-    glf.Uniform1f(m_cu.uFocal, fovToFocal(G.fov));
-    glf.Uniform1f(m_cu.uOrthoScale, state.cam.dist * 0.65f);
-    glf.Uniform1f(m_cu.uSunI, G.sunI);
-    glf.Uniform1f(m_cu.uSky, G.sky);
-    glf.Uniform1f(m_cu.uDofAper, interacting ? 0.0f : G.dofAperture);
-    glf.Uniform1f(m_cu.uDofFocus, G.dofFocus);
-    glf.Uniform1i(m_cu.uPtOn, G.ptLightOn ? 1 : 0);
-    glf.Uniform3f(m_cu.uPtPos, G.ptLightPos.x, G.ptLightPos.y, G.ptLightPos.z);
-    glf.Uniform3f(m_cu.uPtCol, ptCol.x, ptCol.y, ptCol.z);
-    glf.Uniform1f(m_cu.uPtI, G.ptLightIntensity);
-    glf.Uniform1i(m_cu.uMaxSteps, m_maxSteps);
-    glf.Uniform1i(m_cu.uShadowsOn, m_shadowsOn ? 1 : 0);
-    glf.Uniform1i(m_cu.uTexturesOn, m_texturesOn ? 1 : 0);
+    glf.Uniform1i(cu.uN, m_gpuCount);
+    glf.Uniform1i(cu.uB, bounces);
+    glf.Uniform1i(cu.uGroundMode, G.groundMode);
+    glf.Uniform1i(cu.uModelMode, G.modelMode ? 1 : 0);
+    glf.Uniform1i(cu.uOrtho, G.ortho ? 1 : 0);
+    glf.Uniform1i(cu.uTileIdx, tileIdx);
+    glf.Uniform1i(cu.uTileGrid, grid);
+    glf.Uniform2f(cu.uRes, (float)m_w, (float)m_h);
+    glf.Uniform2f(cu.uOff, offScaled, 0.0f);
+    glf.Uniform3f(cu.uCam, C.P.x, C.P.y, C.P.z);
+    glf.Uniform3f(cu.uTarget, C.tgt.x, C.tgt.y, C.tgt.z);
+    glf.Uniform3f(cu.uSun, std::cos(e) * std::sin(a), std::sin(e), std::cos(e) * std::cos(a));
+    glf.Uniform3f(cu.uSunCol, sunCol.x, sunCol.y, sunCol.z);
+    glf.Uniform3f(cu.uGroundCol, gndCol.x, gndCol.y, gndCol.z);
+    glf.Uniform3f(cu.uBackdropCol, bgCol.x, bgCol.y, bgCol.z);
+    glf.Uniform1f(cu.uF, (float)m_sample);
+    glf.Uniform1f(cu.uFocal, fovToFocal(G.fov));
+    glf.Uniform1f(cu.uOrthoScale, state.cam.dist * 0.65f);
+    glf.Uniform1f(cu.uSunI, G.sunI);
+    glf.Uniform1f(cu.uSky, G.sky);
+    glf.Uniform1f(cu.uDofAper, interacting ? 0.0f : G.dofAperture);
+    glf.Uniform1f(cu.uDofFocus, G.dofFocus);
+    glf.Uniform1i(cu.uPtOn, G.ptLightOn ? 1 : 0);
+    glf.Uniform3f(cu.uPtPos, G.ptLightPos.x, G.ptLightPos.y, G.ptLightPos.z);
+    glf.Uniform3f(cu.uPtCol, ptCol.x, ptCol.y, ptCol.z);
+    glf.Uniform1f(cu.uPtI, G.ptLightIntensity);
+    glf.Uniform1i(cu.uRimOn, G.rimLightOn ? 1 : 0);
+    glf.Uniform3f(cu.uRimPos, G.rimLightPos.x, G.rimLightPos.y, G.rimLightPos.z);
+    glf.Uniform3f(cu.uRimCol, rimCol.x, rimCol.y, rimCol.z);
+    glf.Uniform1f(cu.uRimI, G.rimLightIntensity);
+    glf.Uniform1f(cu.uFireflyClamp, G.fireflyClamp);
+    glf.Uniform1f(cu.uSunSoftness, G.sunSoftness);
+    glf.Uniform1i(cu.uMaxSteps, m_maxSteps);
+    glf.Uniform1i(cu.uShadowsOn, m_shadowsOn ? 1 : 0);
+    glf.Uniform1i(cu.uTexturesOn, m_texturesOn ? 1 : 0);
 
     int dispW = tiled ? ((m_w + grid - 1) / grid) : m_w;
     int dispH = tiled ? ((m_h + grid - 1) / grid) : m_h;

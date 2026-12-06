@@ -1,4 +1,7 @@
 #version 460 core
+#ifndef MODEL_ONLY
+#define MODEL_ONLY 0
+#endif
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(rgba32f, binding = 0) uniform image2D uAccum;
@@ -43,9 +46,9 @@ uniform int uN, uB, uGroundMode, uModelMode, uOrtho, uTileIdx, uTileGrid;
 uniform vec2 uRes, uOff;
 uniform vec3 uCam, uTarget, uSun, uSunCol, uGroundCol, uBackdropCol;
 uniform float uF, uFocal, uOrthoScale, uSunI, uSky, uDofAper, uDofFocus;
-uniform int uPtOn;
-uniform vec3 uPtPos, uPtCol;
-uniform float uPtI;
+uniform int uPtOn, uRimOn;
+uniform vec3 uPtPos, uPtCol, uRimPos, uRimCol;
+uniform float uPtI, uRimI, uFireflyClamp, uSunSoftness;
 uniform int uMaxSteps, uShadowsOn, uTexturesOn;
 
 uint st;
@@ -795,6 +798,162 @@ float schlick(float cosTheta, float f0) {
   return f0 + (1.0 - f0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
 }
 
+#if !MODEL_ONLY
+float tent1D(float u) {
+  float t = 2.0 * clamp(u, 0.0, 1.0);
+  return (t < 1.0) ? (sqrt(t) - 1.0) : (1.0 - sqrt(2.0 - t));
+}
+
+void makeONB(vec3 n, out vec3 T, out vec3 B) {
+  float s = (n.z >= 0.0) ? 1.0 : -1.0;
+  float a = -1.0 / (s + n.z);
+  float b = n.x * n.y * a;
+  T = vec3(1.0 + s * n.x * n.x * a, s * b, -s * n.x);
+  B = vec3(b, s + n.y * n.y * a, -n.y);
+}
+
+vec3 F_Schlick3(float cosTheta, vec3 F0) {
+  return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
+
+float D_GGX(float ndh, float alpha) {
+  float a2 = alpha * alpha;
+  float d = ndh * ndh * (a2 - 1.0) + 1.0;
+  return a2 / max(PI * d * d, 1e-6);
+}
+
+float G1_Smith(float ndv, float alpha) {
+  float a2 = alpha * alpha;
+  return (2.0 * ndv) / max(ndv + sqrt(a2 + (1.0 - a2) * ndv * ndv), 1e-6);
+}
+
+float G2_Smith(float ndl, float ndv, float alpha) {
+  return G1_Smith(ndl, alpha) * G1_Smith(ndv, alpha);
+}
+
+// Heitz (2018) GGX Visible Normal Distribution Function sampling
+vec3 sampleGGXVNDF(vec3 n, vec3 v, float alpha, vec2 u) {
+  vec3 T, B;
+  makeONB(n, T, B);
+  vec3 Ve = vec3(dot(v, T), dot(v, B), max(dot(v, n), 1e-4));
+  vec3 Vh = normalize(vec3(alpha * Ve.x, alpha * Ve.y, Ve.z));
+  float lensq = Vh.x * Vh.x + Vh.y * Vh.y;
+  vec3 T1 = (lensq > 1e-7) ? vec3(-Vh.y, Vh.x, 0.0) * inversesqrt(lensq) : vec3(1.0, 0.0, 0.0);
+  vec3 T2 = cross(Vh, T1);
+  float r = sqrt(clamp(u.x, 0.0, 0.999999));
+  float phi = TAU * u.y;
+  float t1 = r * cos(phi);
+  float t2 = r * sin(phi);
+  float s = 0.5 * (1.0 + Vh.z);
+  t2 = mix(sqrt(max(0.0, 1.0 - t1 * t1)), t2, s);
+  vec3 Nh = t1 * T1 + t2 * T2 + sqrt(max(0.0, 1.0 - t1 * t1 - t2 * t2)) * Vh;
+  vec3 Ne = normalize(vec3(alpha * Nh.x, alpha * Nh.y, max(0.0, Nh.z)));
+  return normalize(T * Ne.x + B * Ne.y + n * Ne.z);
+}
+
+vec3 sampleCosineHemisphere(vec3 n, vec2 u) {
+  vec3 T, B;
+  makeONB(n, T, B);
+  float r = sqrt(clamp(u.x, 0.0, 0.999999));
+  float phi = TAU * u.y;
+  float x = r * cos(phi);
+  float y = r * sin(phi);
+  float z = sqrt(max(0.0, 1.0 - r * r));
+  return normalize(T * x + B * y + n * z);
+}
+
+vec3 sampleCone(vec3 axis, float cosMax, vec2 u) {
+  vec3 T, B;
+  makeONB(axis, T, B);
+  float cosT = mix(cosMax, 1.0, u.x);
+  float sinT = sqrt(max(0.0, 1.0 - cosT * cosT));
+  float phi = TAU * u.y;
+  return normalize(T * (cos(phi) * sinT) + B * (sin(phi) * sinT) + axis * cosT);
+}
+
+float powerHeuristic(float a, float b) {
+  float a2 = a * a;
+  return a2 / max(a2 + b * b, 1e-12);
+}
+
+void bsdfWeights(float ndv, Hit hit, out float wCoat, out float wSpec, out float wDiff) {
+  wCoat = clamp(schlick(ndv, 0.04) * hit.coat, 0.0, 0.85);
+  float baseSpec = clamp(mix(schlick(ndv, 0.04), 1.0, hit.metal), 0.05, 0.98);
+  wSpec = baseSpec * (1.0 - wCoat);
+  wDiff = max(1.0 - wCoat - wSpec, 0.0);
+}
+
+vec3 evalBRDF(vec3 n, vec3 v, vec3 l, Hit hit) {
+  float ndl = dot(n, l);
+  float ndv = max(dot(n, v), 1e-4);
+  if (ndl <= 0.0) return vec3(0.0);
+  vec3 h = normalize(v + l);
+  float ndh = max(dot(n, h), 0.0);
+  float vdh = max(dot(v, h), 0.0);
+  float rough = clamp(hit.rough, 0.04, 1.0);
+  float alpha = max(rough * rough, 0.002);
+
+  vec3 F0 = mix(vec3(0.04), hit.alb, hit.metal);
+  vec3 F = F_Schlick3(vdh, F0);
+  float D = D_GGX(ndh, alpha);
+  float G = G2_Smith(ndl, ndv, alpha);
+  vec3 spec = F * (D * G / max(4.0 * ndv * ndl, 1e-5));
+
+  vec3 kd = (vec3(1.0) - F) * (1.0 - hit.metal) * (1.0 - hit.trans);
+  vec3 diff = kd * (hit.alb / PI);
+
+  vec3 sheenTerm = vec3(0.0);
+  if (hit.sheen > 0.01) {
+    float sinT = sqrt(max(0.0, 1.0 - ndh * ndh));
+    float invR = 1.0 / 0.35;
+    float dS = (2.0 + invR) * pow(max(sinT, 1e-4), invR) / TAU;
+    sheenTerm = hit.sheen * mix(vec3(1.0), hit.alb, 0.4) * (dS * 0.25) / max(4.0 * (ndl + ndv - ndl * ndv), 0.1);
+  }
+
+  float baseScale = 1.0;
+  vec3 coatTerm = vec3(0.0);
+  if (hit.coat > 0.01) {
+    float fc = schlick(vdh, 0.04) * hit.coat;
+    float dc = D_GGX(ndh, 0.025);
+    float gc = G2_Smith(ndl, ndv, 0.025);
+    coatTerm = vec3(fc * dc * gc / max(4.0 * ndv * ndl, 1e-5));
+    baseScale = 1.0 - fc;
+  }
+
+  return (diff + spec + sheenTerm) * baseScale + coatTerm;
+}
+
+float pdfBRDF(vec3 n, vec3 v, vec3 l, Hit hit) {
+  float ndl = dot(n, l);
+  float ndv = max(dot(n, v), 1e-4);
+  if (ndl <= 0.0) return 0.0;
+  vec3 h = normalize(v + l);
+  float ndh = max(dot(n, h), 0.0);
+  float rough = clamp(hit.rough, 0.04, 1.0);
+  float alpha = max(rough * rough, 0.002);
+
+  float wCoat, wSpec, wDiff;
+  bsdfWeights(ndv, hit, wCoat, wSpec, wDiff);
+
+  float pdfSpec = D_GGX(ndh, alpha) * G1_Smith(ndv, alpha) / max(4.0 * ndv, 1e-5);
+  float pdfCoat = (hit.coat > 0.01) ? (D_GGX(ndh, 0.025) * G1_Smith(ndv, 0.025) / max(4.0 * ndv, 1e-5)) : 0.0;
+  float pdfDiff = ndl / PI;
+  return wCoat * pdfCoat + wSpec * pdfSpec + wDiff * pdfDiff;
+}
+
+vec3 evalSphereLightNEE(vec3 lPos, vec3 lCol, float lIntensity, float lRadius, vec3 p, vec3 n, vec3 v, Hit hit) {
+  vec3 target = lPos + randSphere() * lRadius;
+  vec3 toL = target - p;
+  float distL = length(toL);
+  vec3 lDir = toL / max(distL, 1e-4);
+  float nl = dot(n, lDir);
+  if (nl <= 0.0) return vec3(0.0);
+  if (shadowRay(p + n * 0.005, lDir, distL - 0.05)) return vec3(0.0);
+  float atten = 1.0 / (1.0 + distL * distL * 0.35);
+  return evalBRDF(n, v, lDir, hit) * nl * lCol * (lIntensity * PI) * atten;
+}
+#endif
+
 void main() {
   ivec2 px = ivec2(gl_GlobalInvocationID.xy);
   // Time-budgeted adaptive interleaved tiling (1..16x16 grid per sample/frame)
@@ -810,7 +969,8 @@ void main() {
   vec3 rt = normalize(cross(fw, vec3(0.0, 1.0, 0.0)));
   vec3 u = cross(rt, fw);
 
-  vec2 jitter = (uModelMode > 0) ? vec2(0.5) : vec2(rnd(), rnd());
+#if MODEL_ONLY
+  vec2 jitter = vec2(0.5);
   vec2 uv = (vec2(px) + jitter - 0.5 * uRes - uOff) / uRes.y;
 
   vec3 ro, rd;
@@ -820,15 +980,37 @@ void main() {
   } else {
     ro = uCam;
     rd = normalize(fw * uFocal + rt * uv.x + u * uv.y);
-    if (uModelMode == 0 && uDofAper > 0.0005) {
+  }
+#else
+  vec2 cpShift = vec2(
+    float(pcgHash(uint(px.x) * 1973u + uint(px.y) * 9277u)) / 4294967295.0,
+    float(pcgHash(uint(px.y) * 26699u + uint(px.x) * 31337u)) / 4294967295.0
+  );
+  vec2 r2 = fract(cpShift + vec2(0.7548776662, 0.5698402910) * (uF + 1.0));
+  vec2 jitter = vec2(0.5) + vec2(tent1D(r2.x), tent1D(r2.y)) * 0.75;
+  vec2 uv = (vec2(px) + jitter - 0.5 * uRes - uOff) / uRes.y;
+
+  vec3 ro, rd;
+  if (uOrtho > 0) {
+    ro = uCam + (rt * uv.x + u * uv.y) * uOrthoScale;
+    rd = fw;
+  } else {
+    ro = uCam;
+    rd = normalize(fw * uFocal + rt * uv.x + u * uv.y);
+    if (uDofAper > 0.0005) {
       vec3 focusPt = ro + rd * uDofFocus;
-      vec2 disk = randDisk() * uDofAper;
+      vec2 r2d = fract(cpShift.yx + vec2(0.7548776662, 0.5698402910) * (uF + 7.0));
+      float ang = TAU * r2d.x;
+      float rad = sqrt(r2d.y);
+      vec2 disk = vec2(cos(ang), sin(ang)) * rad * uDofAper;
       ro += rt * disk.x + u * disk.y;
       rd = normalize(focusPt - ro);
     }
   }
+#endif
 
-  if (uModelMode > 0) {
+#if MODEL_ONLY
+  {
     float tG = intersectFlatGround(ro, rd, 1.0);
     float maxM = (tG > 0.0) ? min(tG, 55.0) : 55.0;
     float t = march(ro, rd, 1.0, maxM);
@@ -892,11 +1074,18 @@ void main() {
     imageStore(uAccum, px, vec4(col, 1.0));
     return;
   }
-
+#else
   vec3 col = vec3(0.0);
   vec3 thr = vec3(1.0);
   float side = 1.0;
   int glassBonus = 0;
+  float lastBsdfPdf = -1.0;
+
+  vec3 sunAxis = normalize(uSun);
+  float cosSunMax = cos(clamp(uSunSoftness, 0.002, 0.25));
+  float sunSolidAngle = max(TAU * (1.0 - cosSunMax), 1e-6);
+  float sunPdf = 1.0 / sunSolidAngle;
+  vec3 sunRadiance = uSunCol * (uSunI * PI);
 
   for (int b = 0; b < 8; b++) {
     if (b >= uB) break;
@@ -907,6 +1096,9 @@ void main() {
     if (t < 0.0 && tG > 0.0) { t = tG; hitGround = true; }
     if (t < 0.0) {
       col += thr * sampleSky(rd);
+      if (lastBsdfPdf > 0.0 && dot(rd, sunAxis) >= cosSunMax) {
+        col += thr * sunRadiance * powerHeuristic(lastBsdfPdf, sunPdf);
+      }
       break;
     }
 
@@ -919,24 +1111,15 @@ void main() {
     col += thr * hit.emi;
 
     if (uGroundMode == 4 && b == 0 && abs(p.y + 1.0) < 0.004) {
-      vec3 sd = normalize(uSun + randSphere() * 0.045);
+      vec3 sd = sampleCone(sunAxis, cosSunMax, vec2(rnd(), rnd()));
       bool inShadow = shadowRay(p + n * 0.005, sd, 22.0);
       vec3 bg = sampleSky(rd);
       col += thr * (inShadow ? bg * 0.35 : bg);
       break;
     }
 
-    float rough = clamp(hit.rough, 0.02, 1.0);
+    float rough = clamp(hit.rough, 0.04, 1.0);
     float cosTheta = clamp(dot(-rd, n), 0.0, 1.0);
-
-    if (hit.coat > 0.01 && side > 0.0) {
-      float coatFresnel = schlick(cosTheta, 0.04) * hit.coat;
-      if (rnd() < coatFresnel) {
-        rd = normalize(reflect(rd, n) + randSphere() * 0.018);
-        ro = p + n * 0.005;
-        continue;
-      }
-    }
 
     if (hit.trans > 0.01 && rnd() < hit.trans) {
       float eta = side > 0.0 ? (1.0 / hit.ior) : hit.ior;
@@ -952,56 +1135,65 @@ void main() {
         side = -side;
         thr *= mix(vec3(1.0), hit.alb, 0.12);
       }
-      // Don't starve thin glass of bounces on internal exit (capped at 2 bonus steps)
+      lastBsdfPdf = -1.0;
       if (side < 0.0 && glassBonus < 2) { b--; glassBonus++; }
       continue;
     }
 
-    float f0Scalar = mix(0.04, 0.95, hit.metal);
-    float specProb = clamp(schlick(cosTheta, f0Scalar), 0.04, 0.98);
-    if (hit.metal > 0.5) specProb = mix(specProb, 1.0, hit.metal);
-
-    if (rnd() < specProb) {
-      vec3 refl = reflect(rd, n);
-      vec3 specDir = normalize(refl + randSphere() * (rough * rough));
-      if (dot(specDir, n) < 0.0) specDir = normalize(n + randSphere());
-      vec3 tint = mix(vec3(1.0), hit.alb, hit.metal);
-      vec3 sd = normalize(uSun + randSphere() * 0.05);
-      float ndl = dot(n, sd);
-      if (ndl > 0.0 && dot(refl, sd) > 1.0 - rough * 0.5 && !shadowRay(p + n * 0.005, sd, 22.0)) {
-        col += thr * tint * uSunCol * uSunI * 0.35;
-      }
-      rd = specDir;
-      thr *= tint;
-    } else {
-      vec3 sd = normalize(uSun + randSphere() * 0.06);
+    vec3 v = -rd;
+    // Soft Sun Disk NEE with MIS
+    {
+      vec3 sd = sampleCone(sunAxis, cosSunMax, vec2(rnd(), rnd()));
       float nl = dot(n, sd);
       if (nl > 0.0 && !shadowRay(p + n * 0.005, sd, 22.0)) {
-        col += thr * hit.alb * uSunCol * nl * uSunI;
+        vec3 f = evalBRDF(n, v, sd, hit);
+        float bPdf = pdfBRDF(n, v, sd, hit);
+        col += thr * f * nl * sunRadiance * powerHeuristic(sunPdf, bPdf);
       }
       if (hit.sss > 0.01) {
         float thick = clamp(-mapDist(p - n * 0.22) * 3.5, 0.0, 1.0);
         float transTerm = (1.0 - thick * 0.65) * hit.sss;
         float wrap = clamp((dot(n, sd) + 0.65) / 1.65, 0.0, 1.0);
-        float backGlow = pow(clamp(dot(-rd, sd), 0.0, 1.0), 2.5) * 0.5;
+        float backGlow = pow(clamp(dot(v, -sd), 0.0, 1.0), 2.5) * 0.5;
         vec3 sssTint = pow(max(hit.alb, vec3(0.01)), vec3(0.7)) * vec3(1.15, 1.0, 0.85);
         col += thr * sssTint * uSunCol * (wrap * 0.32 + backGlow) * transTerm * uSunI;
       }
-      if (uPtOn > 0) {
-        vec3 toL = uPtPos + randSphere() * 0.12 - p;
-        float distL = length(toL);
-        vec3 lDir = toL / max(distL, 1e-4);
-        float nlP = dot(n, lDir);
-        if (nlP > 0.0 && !shadowRay(p + n * 0.005, lDir, distL - 0.05)) {
-          float atten = 1.0 / (1.0 + distL * distL * 0.35);
-          col += thr * hit.alb * uPtCol * nlP * uPtI * atten;
-        }
-      }
-      rd = normalize(n + randSphere());
-      thr *= hit.alb;
     }
 
+    // Multi-Light NEE (Point Light + Rim/Fill Light)
+    if (uPtOn > 0) {
+      col += thr * evalSphereLightNEE(uPtPos, uPtCol, uPtI, 0.12, p, n, v, hit);
+    }
+    if (uRimOn > 0) {
+      col += thr * evalSphereLightNEE(uRimPos, uRimCol, uRimI, 0.16, p, n, v, hit);
+    }
+
+    // GGX VNDF / Clearcoat / Cosine-Hemisphere BSDF Importance Sampling
+    float wCoat, wSpec, wDiff;
+    bsdfWeights(cosTheta, hit, wCoat, wSpec, wDiff);
+    float xi = rnd();
+    vec3 newRd;
+    if (xi < wCoat) {
+      vec3 h = sampleGGXVNDF(n, v, 0.025, vec2(rnd(), rnd()));
+      newRd = reflect(-v, h);
+    } else if (xi < wCoat + wSpec) {
+      float alpha = max(rough * rough, 0.002);
+      vec3 h = sampleGGXVNDF(n, v, alpha, vec2(rnd(), rnd()));
+      newRd = reflect(-v, h);
+    } else {
+      newRd = sampleCosineHemisphere(n, vec2(rnd(), rnd()));
+    }
+
+    float nlNew = dot(n, newRd);
+    if (nlNew <= 0.0) break;
+    vec3 fNew = evalBRDF(n, v, newRd, hit);
+    float bPdfNew = pdfBRDF(n, v, newRd, hit);
+    if (bPdfNew < 1e-6) break;
+
+    thr *= fNew * nlNew / bPdfNew;
+    rd = newRd;
     ro = p + n * 0.005;
+    lastBsdfPdf = bPdfNew;
 
     if (b >= 3) {
       float pSurv = clamp(max(thr.r, max(thr.g, thr.b)), 0.08, 0.95);
@@ -1010,7 +1202,11 @@ void main() {
     }
   }
 
-  vec3 sampleCol = clamp(col, vec3(0.0), vec3(14.0));
+  vec3 sampleCol = max(col, vec3(0.0));
+  float lum = dot(sampleCol, vec3(0.2126, 0.7152, 0.0722));
+  float clampLim = (uFireflyClamp > 0.05) ? uFireflyClamp : 10.0;
+  if (lum > clampLim) sampleCol *= (clampLim / lum);
   vec3 prev = (uF > 0.5) ? imageLoad(uAccum, px).rgb : vec3(0.0);
   imageStore(uAccum, px, vec4(mix(prev, sampleCol, 1.0 / (uF + 1.0)), 1.0));
+#endif
 }

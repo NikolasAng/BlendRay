@@ -30,10 +30,11 @@ public:
   double measureDisplayPassMs(bool denoise);
 
 private:
-  GLuint compileShader(GLenum type, const std::string& path, std::string& errOut);
+  GLuint compileShader(GLenum type, const std::string& path, std::string& errOut, const std::string& extraDefine = "");
   void updatePresentTexture();
   std::string m_shaderDir;
   GLuint m_compProg = 0;
+  GLuint m_modelCompProg = 0;
   GLuint m_dispProg = 0;
   GLuint m_vao = 0;
   GLuint m_accumTex = 0;
@@ -63,7 +64,7 @@ private:
   bool m_texturesOn = true;
 
   // Cached uniform locations (populated once in init(), cleared in shutdown())
-  struct {
+  struct CompUniforms {
     GLint uN = -1, uB = -1, uGroundMode = -1, uModelMode = -1, uOrtho = -1;
     GLint uTileIdx = -1, uTileGrid = -1, uRes = -1, uOff = -1;
     GLint uCam = -1, uTarget = -1, uSun = -1;
@@ -71,8 +72,10 @@ private:
     GLint uF = -1, uFocal = -1, uOrthoScale = -1, uSunI = -1, uSky = -1;
     GLint uDofAper = -1, uDofFocus = -1;
     GLint uPtOn = -1, uPtPos = -1, uPtCol = -1, uPtI = -1;
+    GLint uRimOn = -1, uRimPos = -1, uRimCol = -1, uRimI = -1;
+    GLint uFireflyClamp = -1, uSunSoftness = -1;
     GLint uMaxSteps = -1, uShadowsOn = -1, uTexturesOn = -1;
-  } m_cu;
+  } m_cu, m_mu;
   struct {
     GLint uTex = -1, uDenoise = -1, uRes = -1;
   } m_du;

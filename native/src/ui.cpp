@@ -1699,6 +1699,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       r |= ImGui::SliderFloat("Sun Az", &G.az, 0.0f, 360.0f);
       r |= ImGui::SliderFloat("Sun El", &G.el, 2.0f, 89.0f);
       r |= ImGui::SliderFloat("Sun Pw", &G.sunI, 0.0f, 10.0f);
+      r |= raySliderFloat(texBank, "Sun Soft", G.sunSoftness, 0.002f, 0.20f, 0.035f, state, "%.3f");
       r |= ImGui::SliderFloat("Sky", &G.sky, 0.0f, 2.5f);
       r |= ImGui::Combo("Floor", &G.groundMode, GROUND_NAMES, 6);
       if (G.groundMode == 5) r |= ImGui::ColorEdit3("Sweep", &G.backdropColor.x, ImGuiColorEditFlags_NoInputs);
@@ -1708,6 +1709,13 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
         r |= raySliderFloat(texBank, "Light Power", G.ptLightIntensity, 0.0f, 25.0f, 6.0f, state);
         r |= rayAxisVec3("Light Pos", G.ptLightPos, 0.1f, -8.0f, 8.0f, 0.0f, state);
       }
+      r |= rayToggle(texBank, "Rim Light", G.rimLightOn);
+      if (G.rimLightOn) {
+        r |= raySliderFloat(texBank, "Rim Power", G.rimLightIntensity, 0.0f, 25.0f, 4.0f, state);
+        r |= ImGui::ColorEdit3("Rim Color", &G.rimLightColor.x, ImGuiColorEditFlags_NoInputs);
+        r |= rayAxisVec3("Rim Pos", G.rimLightPos, 0.1f, -8.0f, 8.0f, 0.0f, state);
+      }
+      r |= raySliderFloat(texBank, "Firefly Clamp", G.fireflyClamp, 1.0f, 50.0f, 10.0f, state);
       r |= raySliderFloat(texBank, "FOV", G.fov, 20.0f, 85.0f, 38.0f, state, "%.0f deg");
       r |= raySliderFloat(texBank, "DoF Aper", G.dofAperture, 0.0f, 0.25f, 0.0f, state);
       r |= raySliderFloat(texBank, "Focus Dist", G.dofFocus, 0.5f, 15.0f, 4.5f, state);

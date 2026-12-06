@@ -4,6 +4,8 @@ All notable changes to BlendRay are documented in this file.
 
 ## [Unreleased]
 ### Added
+- Replaced naive dielectric/diffuse bounces with Heitz GGX VNDF BRDF + Charlie fabric sheen + clearcoat GGX + Multiple Importance Sampling (`powerHeuristic`), soft sun cone NEE+MIS, multi-light NEE (Point Light + Rim/Fill Light), R2 quasi-random low-discrepancy sampling + tent pixel filter, and luminance-preserving firefly clamping (`pathtracer.comp`, `renderer.h/.cpp`, `ui.cpp`).
+- Replaced built-in Wood texture with smooth tileable periodic-noise wood grain (rings + organic warp + fine longitudinal pores) and added 6-level trilinear mipmaps on `uCol` and `uDec` (`textures.cpp`, `pathtracer.comp`), footprint-filtered 3D procedural materials (`Wood`, `Fabric`, `Stone`, `Brushed Metal`, `Painted`, `Plastic`), curvature-based `Edge Wear` mask, `Sheen` control, and 6 one-click material presets in `MATTER` (`ui.cpp`).
 - Extended `Shape`, `GpuShape` (352 bytes), and `Settings` for Phase 1 procedural materials (`procMat`, `procScale`, `edgeWear`, `sheen`), tone mapping/exposure/firefly clamp, HDRI environment, and rim light (`scene.h`, `pathtracer.comp`), plus `glGenerateMipmap` & texture unit constants (`gl_loader.h`); bumped `.blendray` to `PROJECT_SCHEMA_VERSION = 2` with v1 backwards migration (`project.h`, `project.cpp`).
 - Bench-only ablation flags (`--bounces`, `--no-shadows`, `--half-march`, `--no-textures`, `--denoise`) and display-pass timing (`display_ms`) in `pathtracer.comp`, `renderer.h/.cpp`, and `bench.cpp`, plus Condition 5 performance cost breakdown in `bench/cost_breakdown.json`.
 
