@@ -175,7 +175,7 @@ void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int 
     Vec3 gndCol = srgbToLinear(G.groundColor);
     Vec3 bgCol = srgbToLinear(G.backdropColor);
     Vec3 ptCol = srgbToLinear(G.ptLightColor);
-    int bounces = (interacting || m_sample == 0) ? std::min(2, G.bounces) : G.bounces;
+    int bounces = interacting ? std::min(2, G.bounces) : G.bounces;
     float offScaled = panelOffsetPx * ((float)m_w / std::max(1, winW));
 
     // Adaptive time-budgeted tiling (applies to Model mode, Render sample 0, and Render accumulation)
