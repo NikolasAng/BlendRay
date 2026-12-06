@@ -221,8 +221,8 @@ bool migrateProjectJson(JVal& root, int fromVer, std::string& errOut) {
              " (max supported: " + std::to_string(PROJECT_SCHEMA_VERSION) + ").";
     return false;
   }
-  if (fromVer < 1) {
-    // Future migrations from v0 -> v1 would transform fields here
+  if (fromVer < PROJECT_SCHEMA_VERSION) {
+    // v1 -> v2 migration: missing Phase 1 fields deserialize to safe defaults
     JVal ver; ver.kind = JVal::JNum; ver.num = PROJECT_SCHEMA_VERSION;
     root.obj["schema_version"] = ver;
   }
@@ -276,7 +276,18 @@ std::string serializeProjectJson(const SceneState& state, const TextureBank& tex
   o << "    \"snapAngle\": " << fmtF(G.snapAngle) << ",\n";
   o << "    \"exportRes\": " << G.exportRes << ",\n";
   o << "    \"darkTheme\": " << (G.darkTheme ? "true" : "false") << ",\n";
-  o << "    \"tileBudgetMs\": " << fmtF(G.tileBudgetMs) << "\n";
+  o << "    \"tileBudgetMs\": " << fmtF(G.tileBudgetMs) << ",\n";
+  o << "    \"exposure\": " << fmtF(G.exposure) << ",\n";
+  o << "    \"toneMapper\": " << G.toneMapper << ",\n";
+  o << "    \"fireflyClamp\": " << fmtF(G.fireflyClamp) << ",\n";
+  o << "    \"sunSoftness\": " << fmtF(G.sunSoftness) << ",\n";
+  o << "    \"useHdri\": " << (G.useHdri ? "true" : "false") << ",\n";
+  o << "    \"hdriRot\": " << fmtF(G.hdriRot) << ",\n";
+  o << "    \"hdriPath\": " << jStr(G.hdriPath) << ",\n";
+  o << "    \"rimLightOn\": " << (G.rimLightOn ? "true" : "false") << ",\n";
+  o << "    \"rimLightPos\": " << fmtV3(G.rimLightPos) << ",\n";
+  o << "    \"rimLightColor\": " << fmtV3(G.rimLightColor) << ",\n";
+  o << "    \"rimLightIntensity\": " << fmtF(G.rimLightIntensity) << "\n";
   o << "  },\n";
 
   // Collect used image & custom decal slots
@@ -384,7 +395,11 @@ std::string serializeProjectJson(const SceneState& state, const TextureBank& tex
     o << "      \"decSlot\": " << s.decSlot << ",\n";
     o << "      \"decMode\": " << s.decMode << ",\n";
     o << "      \"decTile\": " << fmtF(s.decTile) << ",\n";
-    o << "      \"decAlpha\": " << fmtF(s.decAlpha) << "\n";
+    o << "      \"decAlpha\": " << fmtF(s.decAlpha) << ",\n";
+    o << "      \"procMat\": " << s.procMat << ",\n";
+    o << "      \"procScale\": " << fmtF(s.procScale) << ",\n";
+    o << "      \"edgeWear\": " << fmtF(s.edgeWear) << ",\n";
+    o << "      \"sheen\": " << fmtF(s.sheen) << "\n";
     o << "    }" << (idx + 1 < state.ops.size() ? "," : "") << "\n";
   }
   o << "  ]\n";
@@ -474,6 +489,17 @@ bool loadProjectFile(const std::string& path, SceneState& state, TextureBank& te
     if (auto* v = st->get("exportRes")) G.exportRes = v->asI(G.exportRes);
     if (auto* v = st->get("darkTheme")) G.darkTheme = v->asB(G.darkTheme);
     if (auto* v = st->get("tileBudgetMs")) G.tileBudgetMs = v->asF(G.tileBudgetMs);
+    if (auto* v = st->get("exposure")) G.exposure = v->asF(G.exposure);
+    if (auto* v = st->get("toneMapper")) G.toneMapper = v->asI(G.toneMapper);
+    if (auto* v = st->get("fireflyClamp")) G.fireflyClamp = v->asF(G.fireflyClamp);
+    if (auto* v = st->get("sunSoftness")) G.sunSoftness = v->asF(G.sunSoftness);
+    if (auto* v = st->get("useHdri")) G.useHdri = v->asB(G.useHdri);
+    if (auto* v = st->get("hdriRot")) G.hdriRot = v->asF(G.hdriRot);
+    if (auto* v = st->get("hdriPath")) G.hdriPath = v->asS(G.hdriPath);
+    if (auto* v = st->get("rimLightOn")) G.rimLightOn = v->asB(G.rimLightOn);
+    if (auto* v = st->get("rimLightPos")) G.rimLightPos = v->asVec3(G.rimLightPos);
+    if (auto* v = st->get("rimLightColor")) G.rimLightColor = v->asVec3(G.rimLightColor);
+    if (auto* v = st->get("rimLightIntensity")) G.rimLightIntensity = v->asF(G.rimLightIntensity);
   }
 
   std::string projDir = fs::path(path).parent_path().string();
@@ -575,6 +601,10 @@ bool loadProjectFile(const std::string& path, SceneState& state, TextureBank& te
       if (auto* v = j.get("decMode")) s.decMode = v->asI(1);
       if (auto* v = j.get("decTile")) s.decTile = v->asF(1.0f);
       if (auto* v = j.get("decAlpha")) s.decAlpha = v->asF(1.0f);
+      if (auto* v = j.get("procMat")) s.procMat = v->asI(0);
+      if (auto* v = j.get("procScale")) s.procScale = v->asF(1.0f);
+      if (auto* v = j.get("edgeWear")) s.edgeWear = v->asF(0.0f);
+      if (auto* v = j.get("sheen")) s.sheen = v->asF(0.0f);
 
       if (s.type == SHAPE_TEXT && s.imgSlot >= 0 && s.imgSlot < MAX_TEX_SLOTS) {
         std::string tErr;

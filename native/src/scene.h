@@ -95,9 +95,15 @@ struct Shape {
   int decMode = 1;  // 0: Planar, 1: Box, 2: Cylinder, 3: Sphere
   float decTile = 1.0f;
   float decAlpha = 1.0f;
+
+  // Phase 1: 3D Procedural Material & Edge Wear
+  int procMat = 0;      // 0: None, 1: Wood, 2: Fabric, 3: Stone, 4: Metal, 5: Painted, 6: Plastic
+  float procScale = 1.0f;
+  float edgeWear = 0.0f;
+  float sheen = 0.0f;
 };
 
-// std430-aligned GPU struct (21 x vec4 = 336 bytes)
+// std430-aligned GPU struct (22 x vec4 = 352 bytes)
 struct alignas(16) GpuShape {
   float posType[4];     // xyz = pos, w = type
   float sizeRnd[4];     // xyz = size, w = rnd
@@ -120,6 +126,7 @@ struct alignas(16) GpuShape {
   float cp5R[4];        // xyz = cp[5], w = cr[5]
   float cp6R[4];        // xyz = cp[6], w = cr[6]
   float cp7R[4];        // xyz = cp[7], w = cr[7]
+  float procParams[4];  // x = procMat, y = procScale, z = edgeWear, w = sheen
 };
 
 struct Settings {
@@ -151,6 +158,19 @@ struct Settings {
   bool showGizmos = true;
   bool darkTheme = true;
   float tileBudgetMs = 250.0f; // Configurable adaptive dispatch budget (hard max 500 ms)
+
+  // Phase 1: Tone Mapping, Exposure, Firefly Clamp, Sun Softness, HDRI & Rim Light
+  float exposure = 0.0f;
+  int toneMapper = 0;          // 0: ACES, 1: AgX, 2: Neutral
+  float fireflyClamp = 10.0f;
+  float sunSoftness = 0.035f;
+  bool useHdri = true;
+  float hdriRot = 0.0f;
+  std::string hdriPath;
+  bool rimLightOn = false;
+  Vec3 rimLightPos = {2.4f, 1.8f, -2.0f};
+  Vec3 rimLightColor = {0.72f, 0.85f, 1.0f};
+  float rimLightIntensity = 4.0f;
 };
 
 struct FlatEntry {
@@ -509,6 +529,10 @@ inline std::vector<GpuShape> packGpuShapes(const std::vector<FlatEntry>& flat) {
     g.extraA[1] = o.trapTopOffset;
     g.extraA[2] = std::max(0.0f, o.hole);
     g.extraA[3] = o.chamfer ? 1.0f : 0.0f;
+    g.procParams[0] = (float)o.procMat;
+    g.procParams[1] = clampf(o.procScale, 0.05f, 20.0f);
+    g.procParams[2] = clampf(o.edgeWear);
+    g.procParams[3] = clampf(o.sheen);
     out.push_back(g);
   }
   return out;

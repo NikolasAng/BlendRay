@@ -25,6 +25,7 @@ struct GpuShape {
   vec4 cp5R;
   vec4 cp6R;
   vec4 cp7R;
+  vec4 procParams;
 };
 
 layout(std430, binding = 1) readonly buffer ShapeBuffer {

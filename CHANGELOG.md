@@ -4,6 +4,7 @@ All notable changes to BlendRay are documented in this file.
 
 ## [Unreleased]
 ### Added
+- Extended `Shape`, `GpuShape` (352 bytes), and `Settings` for Phase 1 procedural materials (`procMat`, `procScale`, `edgeWear`, `sheen`), tone mapping/exposure/firefly clamp, HDRI environment, and rim light (`scene.h`, `pathtracer.comp`), plus `glGenerateMipmap` & texture unit constants (`gl_loader.h`); bumped `.blendray` to `PROJECT_SCHEMA_VERSION = 2` with v1 backwards migration (`project.h`, `project.cpp`).
 - Bench-only ablation flags (`--bounces`, `--no-shadows`, `--half-march`, `--no-textures`, `--denoise`) and display-pass timing (`display_ms`) in `pathtracer.comp`, `renderer.h/.cpp`, and `bench.cpp`, plus Condition 5 performance cost breakdown in `bench/cost_breakdown.json`.
 
 ### Changed

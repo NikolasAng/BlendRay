@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-static constexpr int PROJECT_SCHEMA_VERSION = 1;
+static constexpr int PROJECT_SCHEMA_VERSION = 2;
 
 // Serializes SceneState + TextureBank sources to a deterministic, versioned .blendray JSON string.
 std::string serializeProjectJson(const SceneState& state, const TextureBank& texBank, const std::string& projectDir = "");

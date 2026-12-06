@@ -23,8 +23,12 @@
 #define GL_TEXTURE2                       0x84C2
 #define GL_TEXTURE3                       0x84C3
 #define GL_TEXTURE4                       0x84C4
+#define GL_TEXTURE5                       0x84C5
+#define GL_TEXTURE6                       0x84C6
+#define GL_TEXTURE7                       0x84C7
 #define GL_TEXTURE_2D_ARRAY               0x8C1A
 #define GL_R16F                           0x822D
+#define GL_R32F                           0x822E
 #define GL_RGBA32F                        0x8814
 #define GL_RGBA16F                        0x881A
 #define GL_SRGB8_ALPHA8                   0x8C43
@@ -33,6 +37,7 @@
 #define GL_SHADER_STORAGE_BUFFER          0x90D2
 #define GL_DYNAMIC_DRAW                   0x88E8
 #define GL_READ_WRITE                     0x88BA
+#define GL_WRITE_ONLY                     0x88B9
 #define GL_SHADER_IMAGE_ACCESS_BARRIER_BIT 0x00000020
 #define GL_TEXTURE_FETCH_BARRIER_BIT      0x00000008
 #endif
@@ -90,6 +95,7 @@ typedef void   (APIENTRY *PFN_glDispatchCompute)(GLuint, GLuint, GLuint);
 typedef void   (APIENTRY *PFN_glMemoryBarrier)(GLbitfield);
 typedef void   (APIENTRY *PFN_glTexStorage3D)(GLenum, GLsizei, GLenum, GLsizei, GLsizei, GLsizei);
 typedef void   (APIENTRY *PFN_glTexSubImage3D)(GLenum, GLint, GLint, GLint, GLint, GLsizei, GLsizei, GLsizei, GLenum, GLenum, const void*);
+typedef void   (APIENTRY *PFN_glGenerateMipmap)(GLenum);
 typedef void   (APIENTRY *PFN_glGenFramebuffers)(GLsizei, GLuint*);
 typedef void   (APIENTRY *PFN_glBindFramebuffer)(GLenum, GLuint);
 typedef void   (APIENTRY *PFN_glFramebufferTexture2D)(GLenum, GLenum, GLenum, GLuint, GLint);
@@ -136,6 +142,7 @@ struct GLFuncs {
   PFN_glMemoryBarrier      MemoryBarrier = nullptr;
   PFN_glTexStorage3D       TexStorage3D = nullptr;
   PFN_glTexSubImage3D      TexSubImage3D = nullptr;
+  PFN_glGenerateMipmap     GenerateMipmap = nullptr;
   PFN_glGenFramebuffers    GenFramebuffers = nullptr;
   PFN_glBindFramebuffer    BindFramebuffer = nullptr;
   PFN_glFramebufferTexture2D FramebufferTexture2D = nullptr;
@@ -187,6 +194,7 @@ inline bool loadGL46() {
   LOAD_GL(MemoryBarrier);
   LOAD_GL(TexStorage3D);
   LOAD_GL(TexSubImage3D);
+  LOAD_GL(GenerateMipmap);
   LOAD_GL(GenFramebuffers);
   LOAD_GL(BindFramebuffer);
   LOAD_GL(FramebufferTexture2D);
