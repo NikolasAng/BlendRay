@@ -19,6 +19,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -99,6 +100,7 @@ class LlamaServerSession:
         self.ctx_size = max(ctx_size, 2560 * self.parallel_slots)
         self.port = 0
         self.proc = None
+        self._err_fp = None
 
     def __enter__(self):
         cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -106,6 +108,7 @@ class LlamaServerSession:
         last_err = ""
         for ngl in ("99", "0"):
             self.port = _pick_free_port()
+            self._err_fp = tempfile.TemporaryFile(mode="w+b")
             cmd = [
                 self.server_exe,
                 "-m", self.model_path,
@@ -120,7 +123,7 @@ class LlamaServerSession:
                 cmd,
                 cwd=os.path.dirname(self.server_exe),
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
+                stderr=self._err_fp,
                 creationflags=cflags,
             )
             url = f"http://127.0.0.1:{self.port}/health"
@@ -139,7 +142,8 @@ class LlamaServerSession:
             if ready:
                 return self
             try:
-                last_err = (self.proc.stderr.read() or b"").decode("utf-8", errors="replace")[-300:]
+                self._err_fp.seek(0)
+                last_err = (self._err_fp.read() or b"").decode("utf-8", errors="replace")[-300:]
             except Exception:
                 pass
             self._kill()
@@ -156,6 +160,12 @@ class LlamaServerSession:
                 except Exception:
                     pass
             self.proc = None
+        if self._err_fp is not None:
+            try:
+                self._err_fp.close()
+            except Exception:
+                pass
+            self._err_fp = None
 
     def __exit__(self, exc_type, exc, tb):
         self._kill()
