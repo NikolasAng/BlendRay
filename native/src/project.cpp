@@ -380,6 +380,9 @@ std::string serializeProjectJson(const SceneState& state, const TextureBank& tex
     o << "      \"arraySpacing\": " << fmtF(s.arraySpacing) << ",\n";
     o << "      \"curveCount\": " << s.curveCount << ",\n";
     o << "      \"curve2D\": " << (s.curve2D ? "true" : "false") << ",\n";
+    o << "      \"polyOpen\": " << (s.polyOpen ? "true" : "false") << ",\n";
+    o << "      \"instanceOf\": " << s.instanceOf << ",\n";
+    o << "      \"instanceScale\": " << fmtF(s.instanceScale) << ",\n";
     o << "      \"cp\": [";
     for (int i = 0; i < 8; i++) o << (i ? ", " : "") << fmtV3(s.cp[i]);
     o << "],\n";
@@ -604,6 +607,9 @@ bool loadProjectFile(const std::string& path, SceneState& state, TextureBank& te
       if (auto* v = j.get("arraySpacing")) s.arraySpacing = v->asF(1.0f);
       if (auto* v = j.get("curveCount")) s.curveCount = v->asI(3);
       if (auto* v = j.get("curve2D")) s.curve2D = v->asB(false);
+      if (auto* v = j.get("polyOpen")) s.polyOpen = v->asB(false);
+      if (auto* v = j.get("instanceOf")) s.instanceOf = v->asI(-1);
+      if (auto* v = j.get("instanceScale")) s.instanceScale = v->asF(1.0f);
       if (auto* v = j.get("cp"); v && v->kind == JVal::JArr) {
         for (size_t i = 0; i < std::min<size_t>(8, v->arr.size()); i++) s.cp[i] = v->arr[i].asVec3(s.cp[i]);
       }

@@ -201,12 +201,56 @@ float sdCone(vec3 p, float r, float h) {
   return s * sqrt(min(dot(ca, ca), dot(cb, cb)));
 }
 
+// High-Quality Exact Euclidean Ellipsoid SDF (Eberly Newton-Raphson + planar interior handling)
 float sdEllipsoid(vec3 p, vec3 r) {
-  vec3 rr = max(r, vec3(0.005));
-  float k0 = length(p / rr);
-  if (k0 < 1e-5) return -min(rr.x, min(rr.y, rr.z));
-  float k1 = length(p / (rr * rr));
-  return k0 * (k0 - 1.0) / max(k1, 1e-5);
+  vec3 a = max(r, vec3(0.005));
+  vec3 q = abs(p);
+  float minA = min(a.x, min(a.y, a.z));
+  float maxA = max(a.x, max(a.y, a.z));
+  if (maxA - minA < 1e-4) return length(q) - a.x;
+
+  vec3 qa = q / a;
+  float k0 = length(qa);
+  if (k0 < 1e-5) return -minA;
+
+  vec3 a2 = a * a;
+  float m2 = minA * minA;
+  // Exact interior degenerate case: point on plane of smallest semi-axis
+  if (k0 < 1.0) {
+    bool deg = false;
+    vec3 x = vec3(0.0);
+    if (a.x <= a.y && a.x <= a.z && q.x < 1e-5) {
+      vec2 u = vec2(a2.y * q.y / max(a2.y - m2, 1e-6), a2.z * q.z / max(a2.z - m2, 1e-6));
+      float s2 = dot(u / a.yz, u / a.yz);
+      if (s2 < 1.0) { x = vec3(a.x * sqrt(1.0 - s2), u.x, u.y); deg = true; }
+    } else if (a.y <= a.x && a.y <= a.z && q.y < 1e-5) {
+      vec2 u = vec2(a2.x * q.x / max(a2.x - m2, 1e-6), a2.z * q.z / max(a2.z - m2, 1e-6));
+      float s2 = dot(u / a.xz, u / a.xz);
+      if (s2 < 1.0) { x = vec3(u.x, a.y * sqrt(1.0 - s2), u.y); deg = true; }
+    } else if (a.z <= a.x && a.z <= a.y && q.z < 1e-5) {
+      vec2 u = vec2(a2.x * q.x / max(a2.x - m2, 1e-6), a2.y * q.y / max(a2.y - m2, 1e-6));
+      float s2 = dot(u / a.xy, u / a.xy);
+      if (s2 < 1.0) { x = vec3(u.x, u.y, a.z * sqrt(1.0 - s2)); deg = true; }
+    }
+    if (deg) return -length(x - q);
+  }
+
+  vec3 a2q2 = a2 * q * q;
+  // Safe initial t > -m2: strictly positive outside, near root inside
+  float t = (k0 > 1.0) ? max(0.0, length(q * a) - maxA * maxA) : (-m2 + minA * max(length(q), 1e-4));
+  t = max(t, -m2 + 1e-6);
+  for (int i = 0; i < 6; i++) {
+    vec3 d = max(a2 + t, vec3(1e-6));
+    vec3 invD = 1.0 / d;
+    vec3 invD2 = invD * invD;
+    float g = dot(a2q2, invD2) - 1.0;
+    float gp = -2.0 * dot(a2q2, invD2 * invD);
+    if (abs(g) < 1e-5 || abs(gp) < 1e-7) break;
+    t = max(t - g / gp, -m2 + 1e-6);
+  }
+  vec3 x = (a2 * q) / max(a2 + t, vec3(1e-6));
+  float dist = length(x - q);
+  return (k0 < 1.0) ? -dist : dist;
 }
 
 float sdHexPrism(vec3 p, vec2 h) {
@@ -352,6 +396,110 @@ float sdSpline(vec3 p, const GpuShape sh, int nPts) {
   return d;
 }
 
+// Variable-Fillet 2D Extruded Polygon (isOpen=false) or Open Polyline (isOpen=true), 3..8 vertices
+float sdVarFilletPoly(vec3 q, const GpuShape sh, int nPts, bool isOpen, float halfWidth, float halfDepth, float rndV) {
+  vec4 pts[8];
+  pts[0] = sh.cp0R; pts[1] = sh.cp1R; pts[2] = sh.cp2R; pts[3] = sh.cp3R;
+  pts[4] = sh.cp4R; pts[5] = sh.cp5R; pts[6] = sh.cp6R; pts[7] = sh.cp7R;
+  vec2 v[8];
+  float r[8];
+  for (int i = 0; i < 8; i++) {
+    v[i] = pts[i].xy;
+    r[i] = max(0.0, pts[i].w);
+  }
+  vec2 aPt[8], bPt[8], cen[8];
+  float rEff[8];
+  bool hasArc[8];
+  for (int i = 0; i < nPts; i++) {
+    aPt[i] = v[i];
+    bPt[i] = v[i];
+    cen[i] = v[i];
+    rEff[i] = 0.0;
+    hasArc[i] = false;
+    if (isOpen && (i == 0 || i == nPts - 1)) continue;
+    int ip = (i + nPts - 1) % nPts;
+    int inx = (i + 1) % nPts;
+    vec2 eIn = v[ip] - v[i];
+    vec2 eOut = v[inx] - v[i];
+    float lIn = length(eIn);
+    float lOut = length(eOut);
+    if (r[i] > 1e-4 && lIn > 1e-4 && lOut > 1e-4) {
+      vec2 uIn = eIn / lIn;
+      vec2 uOut = eOut / lOut;
+      float c = clamp(dot(uIn, uOut), -0.999, 0.999);
+      float sinH = sqrt(max(0.5 * (1.0 - c), 1e-6));
+      float cosH = sqrt(max(0.5 * (1.0 + c), 1e-6));
+      float tanH = sinH / cosH;
+      float dt = min(r[i] / max(tanH, 1e-4), 0.45 * min(lIn, lOut));
+      if (dt > 1e-4) {
+        aPt[i] = v[i] + uIn * dt;
+        bPt[i] = v[i] + uOut * dt;
+        rEff[i] = dt * tanH;
+        vec2 bis = normalize(uIn + uOut);
+        cen[i] = v[i] + bis * (rEff[i] / sinH);
+        hasArc[i] = true;
+      }
+    }
+  }
+
+  vec2 p = q.xy;
+  float minD2 = 1e10;
+  float sgn = 1.0;
+
+  int edgeCount = isOpen ? (nPts - 1) : nPts;
+  for (int i = 0; i < edgeCount; i++) {
+    int j = (i + 1) % nPts;
+    vec2 p0 = bPt[i], p1 = aPt[j];
+    vec2 e = p1 - p0;
+    vec2 w = p - p0;
+    float ee = dot(e, e);
+    vec2 b = w - e * clamp(ee > 1e-8 ? dot(w, e) / ee : 0.0, 0.0, 1.0);
+    minD2 = min(minD2, dot(b, b));
+    if (!isOpen) {
+      bvec3 cond = bvec3(p.y >= p0.y, p.y < p1.y, e.x * w.y > e.y * w.x);
+      if (all(cond) || all(not(cond))) sgn = -sgn;
+    }
+  }
+
+  for (int i = 0; i < nPts; i++) {
+    if (!hasArc[i]) continue;
+    vec2 p0 = aPt[i], p1 = bPt[i];
+    if (!isOpen) {
+      vec2 e = p1 - p0;
+      vec2 w = p - p0;
+      bvec3 cond = bvec3(p.y >= p0.y, p.y < p1.y, e.x * w.y > e.y * w.x);
+      if (all(cond) || all(not(cond))) sgn = -sgn;
+      vec2 dc = p - cen[i];
+      if (dot(dc, dc) < rEff[i] * rEff[i]) {
+        float crP = e.x * w.y - e.y * w.x;
+        vec2 wv = v[i] - p0;
+        float crV = e.x * wv.y - e.y * wv.x;
+        if (crP * crV > 0.0) sgn = -sgn;
+      }
+    }
+    vec2 da = p0 - cen[i];
+    vec2 db = p1 - cen[i];
+    vec2 dp = p - cen[i];
+    float ab = da.x * db.y - da.y * db.x;
+    float ap = da.x * dp.y - da.y * dp.x;
+    float pb = dp.x * db.y - dp.y * db.x;
+    if (ab * ap >= 0.0 && ab * pb >= 0.0) {
+      float ad = abs(length(dp) - rEff[i]);
+      minD2 = min(minD2, ad * ad);
+    }
+  }
+
+  float d2 = sqrt(minD2);
+  if (isOpen) {
+    d2 = d2 - max(0.015, halfWidth);
+  } else {
+    d2 = sgn * d2;
+  }
+  float rv = min(rndV, max(0.0, halfDepth - 0.005));
+  vec2 w3 = vec2(d2 + rv, abs(q.z) - max(halfDepth - rv, 0.005));
+  return min(max(w3.x, w3.y), 0.0) + length(max(w3, 0.0)) - rv;
+}
+
 float sdTrapezoid(vec3 q, float r1, float r2, float he, float hz, float topOff, float rndV) {
   // 2D convex trapezoid/triangle with bottom [-r1, r1] at -he, top [topOff-r2, topOff+r2] at +he
   vec2 v0 = vec2(-r1, -he);
@@ -483,6 +631,10 @@ float evalShapeDist(const GpuShape sh, vec3 p, out vec3 q0Out) {
     else d = sdSpline(q, sh, nPts);
   } else if (t > 12.5 && t < 13.5) {
     d = sdTrapezoid(q, s.x, sh.r2Pad.w, s.y, s.z, sh.extraA.y, rndV);
+  } else if (t > 13.5 && t < 14.5) {
+    bool isOpen = (sh.extraA.x > 12.0);
+    int nPts = clamp(int(mod(sh.extraA.x, 16.0) + 0.5), 3, 8);
+    d = sdVarFilletPoly(q, sh, nPts, isOpen, s.x, s.z, rndV);
   }
 
   d *= taperScale;

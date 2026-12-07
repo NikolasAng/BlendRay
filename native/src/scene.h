@@ -23,6 +23,8 @@ enum ShapeType : int {
   SHAPE_GROUP     = 11,
   SHAPE_CURVE     = 12,
   SHAPE_TRAPEZOID = 13,
+  SHAPE_POLYGON   = 14, // Variable-fillet 2D extruded Polygon or open Polyline
+  SHAPE_INSTANCE  = 15, // Linked Instance of a SHAPE_GROUP
 };
 
 enum CsgOp : int {
@@ -70,14 +72,19 @@ struct Shape {
   int arrayCount = 3;
   float arraySpacing = 1.0f;
 
-  // Curve control points & radii (3 = exact quadratic Bezier, 4..8 = smooth C1 Catmull-Rom spline)
+  // Curve / Variable-Fillet Polygon control points & per-vertex radii/fillets (3..8 points)
   int curveCount = 3;
   bool curve2D = false;
+  bool polyOpen = false; // for SHAPE_POLYGON: false = closed polygon, true = open polyline
   Vec3 cp[8] = {
     {-0.75f,  0.00f, 0.0f}, {-0.25f,  0.55f, 0.0f}, { 0.25f, -0.35f, 0.0f}, { 0.75f,  0.25f, 0.0f},
     { 1.15f, -0.15f, 0.0f}, { 1.50f,  0.35f, 0.0f}, { 1.85f, -0.10f, 0.0f}, { 2.20f,  0.20f, 0.0f}
   };
   float cr[8] = {0.10f, 0.12f, 0.10f, 0.09f, 0.09f, 0.09f, 0.09f, 0.09f};
+
+  // Linked Group Instance parameters (for SHAPE_INSTANCE)
+  int instanceOf = -1;
+  float instanceScale = 1.0f;
 
   // L-norm Sphere Power (2.0 = Euclidean sphere) & Trapezoid Top Width / Vertex Offset
   float spherePower = 2.0f;
@@ -258,7 +265,8 @@ inline bool shapeEquals(const Shape& a, const Shape& b) {
   if (std::abs(a.shell - b.shell) > 1e-5f || std::abs(a.hole - b.hole) > 1e-5f || a.chamfer != b.chamfer ||
       std::abs(a.twist - b.twist) > 1e-5f || std::abs(a.bend - b.bend) > 1e-5f || std::abs(a.taper - b.taper) > 1e-5f) return false;
   if (a.arrayMode != b.arrayMode || a.arrayCount != b.arrayCount || std::abs(a.arraySpacing - b.arraySpacing) > 1e-5f) return false;
-  if (a.curveCount != b.curveCount || a.curve2D != b.curve2D) return false;
+  if (a.curveCount != b.curveCount || a.curve2D != b.curve2D || a.polyOpen != b.polyOpen) return false;
+  if (a.instanceOf != b.instanceOf || std::abs(a.instanceScale - b.instanceScale) > 1e-5f) return false;
   for (int i = 0; i < 8; i++) {
     if (!sameVec3(a.cp[i], b.cp[i]) || std::abs(a.cr[i] - b.cr[i]) > 1e-5f) return false;
   }
@@ -578,6 +586,13 @@ inline float estimateBoundR(const Shape& o) {
     for (int i = 0; i < n; i++) r = std::max(r, vLen(o.cp[i]) + o.cr[i]);
     if (n >= 4) r = r * 1.25f + 0.25f;
   }
+  else if (o.type == SHAPE_POLYGON) {
+    int n = std::clamp(o.curveCount, 3, 8);
+    float maxXY = 0.0f;
+    for (int i = 0; i < n; i++) maxXY = std::max(maxXY, std::hypot(o.cp[i].x, o.cp[i].y));
+    float extra = o.polyOpen ? std::max(0.02f, o.size.x) : 0.0f;
+    r = std::hypot(maxXY + extra, o.size.z);
+  }
   else if (o.type == SHAPE_TRAPEZOID) {
     float maxW = std::max(o.size.x, o.trapTopWidth + std::abs(o.trapTopOffset));
     r = std::hypot(maxW, o.size.y, o.size.z);
@@ -729,18 +744,22 @@ inline void applyGroupScaleFromSnapshot(std::vector<Shape>& ops,
       dst.size = {clampf(src.size.x * rSc, 0.01f, 16.0f),
                   clampf(src.size.y * u,   0.01f, 16.0f),
                   clampf(src.size.z * lsz, 0.01f, 16.0f)};
-    } else if (src.type == SHAPE_CURVE) {
+    } else if (src.type == SHAPE_CURVE || src.type == SHAPE_POLYGON) {
       Mat3 invSRelR = m3Transpose(sRelR);
       for (int k = 0; k < 8; k++) {
         Vec3 cpGrp = m3MulVec(invSRelR, src.cp[k]);
         cpGrp = {cpGrp.x * fx, cpGrp.y * fy, cpGrp.z * fz};
         dst.cp[k] = m3MulVec(sRelR, cpGrp);
-        if (dst.curve2D) dst.cp[k].z = 0.0f;
-        dst.cr[k] = clampf(src.cr[k] * u, 0.005f, 4.0f);
+        if (dst.curve2D || src.type == SHAPE_POLYGON) dst.cp[k].z = 0.0f;
+        float minCr = (src.type == SHAPE_POLYGON) ? 0.0f : 0.005f;
+        dst.cr[k] = clampf(src.cr[k] * u, minCr, 4.0f);
       }
       dst.size = {clampf(src.size.x * lsx, 0.01f, 16.0f),
                   clampf(src.size.y * lsy, 0.01f, 16.0f),
                   clampf(src.size.z * lsz, 0.01f, 16.0f)};
+    } else if (src.type == SHAPE_INSTANCE) {
+      dst.instanceScale = clampf(src.instanceScale * u, 0.05f, 10.0f);
+      dst.k = clampf(src.k * u, 0.0f, 1.6f);
     } else {
       // SHAPE_BOX, SHAPE_ELLIPSOID, SHAPE_IMAGE, SHAPE_TEXT, SHAPE_TRAPEZOID
       dst.size = {clampf(src.size.x * lsx, 0.01f, 16.0f),
@@ -762,39 +781,86 @@ inline void applyGroupScaleFromSnapshot(std::vector<Shape>& ops,
   }
 }
 
+inline Shape scaleLeafShapeUniform(const Shape& src, float sc) {
+  if (std::abs(sc - 1.0f) < 1e-5f) return src;
+  Shape dst = src;
+  dst.size = {clampf(src.size.x * sc, 0.01f, 16.0f),
+              clampf(src.size.y * sc, 0.01f, 16.0f),
+              clampf(src.size.z * sc, 0.01f, 16.0f)};
+  dst.rnd = clampf(src.rnd * sc, 0.0f, 2.0f);
+  dst.k = clampf(src.k * sc, 0.0f, 1.6f);
+  dst.shell = clampf(src.shell * sc, 0.0f, 2.0f);
+  dst.hole = clampf(src.hole * sc, 0.0f, 8.0f);
+  dst.arraySpacing = clampf(src.arraySpacing * sc, 0.01f, 20.0f);
+  dst.trapTopWidth = std::max(0.0f, src.trapTopWidth * sc);
+  dst.trapTopOffset = src.trapTopOffset * sc;
+  if (std::abs(src.twist) > 1e-5f) dst.twist = src.twist / std::max(0.05f, sc);
+  if (std::abs(src.bend)  > 1e-5f) dst.bend  = src.bend  / std::max(0.05f, sc);
+  if (src.type == SHAPE_CURVE || src.type == SHAPE_POLYGON) {
+    float minCr = (src.type == SHAPE_POLYGON) ? 0.0f : 0.005f;
+    for (int k = 0; k < 8; k++) {
+      dst.cp[k] = src.cp[k] * sc;
+      dst.cr[k] = clampf(src.cr[k] * sc, minCr, 4.0f);
+    }
+  }
+  return dst;
+}
+
 inline std::vector<FlatEntry> flattenScene(const std::vector<Shape>& ops) {
   std::vector<FlatEntry> out;
   auto findById = [&](int id) -> const Shape* {
     for (auto& s : ops) if (s.id == id) return &s;
     return nullptr;
   };
-  auto visit = [&](auto& self, const Shape& node, int origIdx, Vec3 pPos, Mat3 pRot, int depth) -> void {
+  auto visit = [&](auto& self, const Shape& node, int origIdx, Vec3 pPos, Mat3 pRot, float pScale, int depth, int pickOverride) -> void {
     if (!node.vis || (int)out.size() >= MAX_GPU_SHAPES) return;
     Mat3 locR = rotM(node.rot);
     Mat3 invPR = m3Transpose(pRot);
-    Vec3 wPos = pPos + m3MulVec(invPR, node.pos);
+    Vec3 wPos = pPos + m3MulVec(invPR, node.pos * pScale);
     Mat3 w2lR = m3Mul(locR, pRot);
+    int effIdx = (pickOverride >= 0) ? pickOverride : origIdx;
 
     if (node.type == SHAPE_GROUP) {
       if (depth >= 3 || (int)out.size() + 2 > MAX_GPU_SHAPES) return;
       bool hasKid = false;
       for (auto& c : ops) if (c.parentId == node.id && c.vis) { hasKid = true; break; }
       if (!hasKid) return;
-      out.push_back({1, origIdx, wPos, w2lR, node});
+      Shape grpCopy = node;
+      grpCopy.k = clampf(node.k * pScale, 0.0f, 1.6f);
+      out.push_back({1, effIdx, wPos, w2lR, grpCopy});
       for (int i = 0; i < (int)ops.size(); i++) {
-        if (ops[i].parentId == node.id) self(self, ops[i], i, wPos, w2lR, depth + 1);
+        if (ops[i].parentId == node.id) self(self, ops[i], i, wPos, w2lR, pScale, depth + 1, pickOverride);
       }
-      if ((int)out.size() < MAX_GPU_SHAPES) out.push_back({2, origIdx, wPos, w2lR, node});
+      if ((int)out.size() < MAX_GPU_SHAPES) out.push_back({2, effIdx, wPos, w2lR, grpCopy});
       return;
     }
-    out.push_back({0, origIdx, wPos, w2lR, node});
+
+    if (node.type == SHAPE_INSTANCE) {
+      if (depth >= 3 || (int)out.size() + 2 > MAX_GPU_SHAPES) return;
+      const Shape* tgt = findById(node.instanceOf);
+      if (!tgt || tgt->type != SHAPE_GROUP) return;
+      bool hasKid = false;
+      for (auto& c : ops) if (c.parentId == tgt->id && c.vis) { hasKid = true; break; }
+      if (!hasKid) return;
+      float instScale = pScale * clampf(node.instanceScale, 0.05f, 10.0f);
+      Shape instCopy = node;
+      instCopy.k = clampf(node.k * instScale, 0.0f, 1.6f);
+      out.push_back({1, effIdx, wPos, w2lR, instCopy});
+      for (int i = 0; i < (int)ops.size(); i++) {
+        if (ops[i].parentId == tgt->id) self(self, ops[i], i, wPos, w2lR, instScale, depth + 1, effIdx);
+      }
+      if ((int)out.size() < MAX_GPU_SHAPES) out.push_back({2, effIdx, wPos, w2lR, instCopy});
+      return;
+    }
+
+    out.push_back({0, effIdx, wPos, w2lR, scaleLeafShapeUniform(node, pScale)});
   };
 
   Mat3 idM;
   for (int i = 0; i < (int)ops.size(); i++) {
     const Shape* par = ops[i].parentId >= 0 ? findById(ops[i].parentId) : nullptr;
     if (!par || par->type != SHAPE_GROUP) {
-      visit(visit, ops[i], i, {0,0,0}, idM, 0);
+      visit(visit, ops[i], i, {0,0,0}, idM, 1.0f, 0, -1);
     }
   }
   return out;
@@ -835,7 +901,8 @@ inline std::vector<GpuShape> packGpuShapes(const std::vector<FlatEntry>& flat) {
     g.r1Pad[0]  = e.R.m[3]; g.r1Pad[1]  = e.R.m[4]; g.r1Pad[2]  = e.R.m[5]; g.r1Pad[3]  = clampf(o.spherePower, 0.5f, 8.0f);
     g.r2Pad[0]  = e.R.m[6]; g.r2Pad[1]  = e.R.m[7]; g.r2Pad[2]  = e.R.m[8]; g.r2Pad[3]  = std::max(0.0f, o.trapTopWidth);
     auto packCp = [&](float dst[4], int i) {
-      dst[0] = o.cp[i].x; dst[1] = o.cp[i].y; dst[2] = o.curve2D ? 0.0f : o.cp[i].z; dst[3] = std::max(0.01f, o.cr[i]);
+      dst[0] = o.cp[i].x; dst[1] = o.cp[i].y; dst[2] = (o.curve2D || o.type == SHAPE_POLYGON) ? 0.0f : o.cp[i].z;
+      dst[3] = (o.type == SHAPE_POLYGON) ? std::max(0.0f, o.cr[i]) : std::max(0.01f, o.cr[i]);
     };
     packCp(g.cp0R, 0); packCp(g.cp1R, 1); packCp(g.cp2R, 2); packCp(g.cp3R, 3);
     packCp(g.cp4R, 4); packCp(g.cp5R, 5); packCp(g.cp6R, 6); packCp(g.cp7R, 7);
@@ -843,7 +910,7 @@ inline std::vector<GpuShape> packGpuShapes(const std::vector<FlatEntry>& flat) {
     g.decParams[1] = (float)o.decMode;
     g.decParams[2] = o.decTile;
     g.decParams[3] = o.decAlpha;
-    g.extraA[0] = (float)std::clamp(o.curveCount, 3, 8);
+    g.extraA[0] = (float)std::clamp(o.curveCount, 3, 8) + ((o.type == SHAPE_POLYGON && o.polyOpen) ? 16.0f : 0.0f);
     g.extraA[1] = o.trapTopOffset;
     g.extraA[2] = std::max(0.0f, o.hole);
     g.extraA[3] = o.chamfer ? 1.0f : 0.0f;

@@ -66,8 +66,10 @@ struct UiContext {
   bool renameFocusPending = false;
   char renameBuf[96] = {};
 
-  // Floating History Window toggle (in addition to docked History in Scene panel)
+  // Floating History Window & Scene Editor toggles
   bool showHistoryWindow = false;
+  bool showSceneEditor = false;
+  char sceneEditorFilter[64] = {};
 
   // Drag & Drop stroke from toolbar to 3D viewport
   int draggingStrokeType = -1;

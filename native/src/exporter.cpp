@@ -24,12 +24,58 @@ static float sdConeCpu(Vec3 q, float r, float h) {
   return s * std::sqrt(std::min(cax * cax + cay * cay, cbx * cbx + cby * cby));
 }
 
-static float sdEllipsoidCpu(Vec3 q, Vec3 s) {
-  Vec3 r = {std::max(s.x, 0.005f), std::max(s.y, 0.005f), std::max(s.z, 0.005f)};
-  float k0 = std::hypot(q.x / r.x, q.y / r.y, q.z / r.z);
-  if (k0 < 1e-5f) return -std::min({r.x, r.y, r.z});
-  float k1 = std::hypot(q.x / (r.x * r.x), q.y / (r.y * r.y), q.z / (r.z * r.z));
-  return k0 * (k0 - 1.0f) / std::max(k1, 1e-5f);
+// High-Quality Exact Euclidean Ellipsoid SDF (matches GPU sdEllipsoid)
+static float sdEllipsoidCpu(Vec3 p, Vec3 s) {
+  Vec3 a = {std::max(s.x, 0.005f), std::max(s.y, 0.005f), std::max(s.z, 0.005f)};
+  Vec3 q = {std::abs(p.x), std::abs(p.y), std::abs(p.z)};
+  float minA = std::min({a.x, a.y, a.z});
+  float maxA = std::max({a.x, a.y, a.z});
+  if (maxA - minA < 1e-4f) return vLen(q) - a.x;
+
+  float k0 = std::hypot(q.x / a.x, q.y / a.y, q.z / a.z);
+  if (k0 < 1e-5f) return -minA;
+
+  Vec3 a2 = {a.x * a.x, a.y * a.y, a.z * a.z};
+  float m2 = minA * minA;
+  if (k0 < 1.0f) {
+    bool deg = false;
+    Vec3 x = {0, 0, 0};
+    if (a.x <= a.y && a.x <= a.z && q.x < 1e-5f) {
+      float uy = a2.y * q.y / std::max(a2.y - m2, 1e-6f);
+      float uz = a2.z * q.z / std::max(a2.z - m2, 1e-6f);
+      float s2 = (uy / a.y) * (uy / a.y) + (uz / a.z) * (uz / a.z);
+      if (s2 < 1.0f) { x = {a.x * std::sqrt(1.0f - s2), uy, uz}; deg = true; }
+    } else if (a.y <= a.x && a.y <= a.z && q.y < 1e-5f) {
+      float ux = a2.x * q.x / std::max(a2.x - m2, 1e-6f);
+      float uz = a2.z * q.z / std::max(a2.z - m2, 1e-6f);
+      float s2 = (ux / a.x) * (ux / a.x) + (uz / a.z) * (uz / a.z);
+      if (s2 < 1.0f) { x = {ux, a.y * std::sqrt(1.0f - s2), uz}; deg = true; }
+    } else if (a.z <= a.x && a.z <= a.y && q.z < 1e-5f) {
+      float ux = a2.x * q.x / std::max(a2.x - m2, 1e-6f);
+      float uy = a2.y * q.y / std::max(a2.y - m2, 1e-6f);
+      float s2 = (ux / a.x) * (ux / a.x) + (uy / a.y) * (uy / a.y);
+      if (s2 < 1.0f) { x = {ux, uy, a.z * std::sqrt(1.0f - s2)}; deg = true; }
+    }
+    if (deg) return -vLen(x - q);
+  }
+
+  Vec3 a2q2 = {a2.x * q.x * q.x, a2.y * q.y * q.y, a2.z * q.z * q.z};
+  float t = (k0 > 1.0f) ? std::max(0.0f, std::hypot(q.x * a.x, q.y * a.y, q.z * a.z) - maxA * maxA)
+                        : (-m2 + minA * std::max(vLen(q), 1e-4f));
+  t = std::max(t, -m2 + 1e-6f);
+  for (int i = 0; i < 6; i++) {
+    float dx = std::max(a2.x + t, 1e-6f), dy = std::max(a2.y + t, 1e-6f), dz = std::max(a2.z + t, 1e-6f);
+    float ix = 1.0f / dx, iy = 1.0f / dy, iz = 1.0f / dz;
+    float g = a2q2.x * ix * ix + a2q2.y * iy * iy + a2q2.z * iz * iz - 1.0f;
+    float gp = -2.0f * (a2q2.x * ix * ix * ix + a2q2.y * iy * iy * iy + a2q2.z * iz * iz * iz);
+    if (std::abs(g) < 1e-5f || std::abs(gp) < 1e-7f) break;
+    t = std::max(t - g / gp, -m2 + 1e-6f);
+  }
+  Vec3 x = {a2.x * q.x / std::max(a2.x + t, 1e-6f),
+            a2.y * q.y / std::max(a2.y + t, 1e-6f),
+            a2.z * q.z / std::max(a2.z + t, 1e-6f)};
+  float dist = vLen(x - q);
+  return (k0 < 1.0f) ? -dist : dist;
 }
 
 static float sdHexPrismCpu(Vec3 q, float hx, float hy) {
@@ -156,6 +202,100 @@ static float sdCurveCpu(Vec3 p, const Shape& o) {
   }
 }
 
+static float sdVarFilletPolyCpu(Vec3 q, const Shape& o) {
+  int nPts = std::clamp(o.curveCount, 3, 8);
+  bool isOpen = o.polyOpen;
+  struct V2 { float x, y; };
+  V2 v[8], aPt[8], bPt[8], cen[8];
+  float r[8], rEff[8];
+  bool hasArc[8];
+  for (int i = 0; i < nPts; i++) {
+    v[i] = {o.cp[i].x, o.cp[i].y};
+    r[i] = std::max(0.0f, o.cr[i]);
+    aPt[i] = bPt[i] = cen[i] = v[i];
+    rEff[i] = 0.0f;
+    hasArc[i] = false;
+  }
+  for (int i = 0; i < nPts; i++) {
+    if (isOpen && (i == 0 || i == nPts - 1)) continue;
+    int ip = (i + nPts - 1) % nPts;
+    int inx = (i + 1) % nPts;
+    V2 eIn = {v[ip].x - v[i].x, v[ip].y - v[i].y};
+    V2 eOut = {v[inx].x - v[i].x, v[inx].y - v[i].y};
+    float lIn = std::hypot(eIn.x, eIn.y);
+    float lOut = std::hypot(eOut.x, eOut.y);
+    if (r[i] > 1e-4f && lIn > 1e-4f && lOut > 1e-4f) {
+      V2 uIn = {eIn.x / lIn, eIn.y / lIn};
+      V2 uOut = {eOut.x / lOut, eOut.y / lOut};
+      float c = clampf(uIn.x * uOut.x + uIn.y * uOut.y, -0.999f, 0.999f);
+      float sinH = std::sqrt(std::max(0.5f * (1.0f - c), 1e-6f));
+      float cosH = std::sqrt(std::max(0.5f * (1.0f + c), 1e-6f));
+      float tanH = sinH / cosH;
+      float dt = std::min(r[i] / std::max(tanH, 1e-4f), 0.45f * std::min(lIn, lOut));
+      if (dt > 1e-4f) {
+        aPt[i] = {v[i].x + uIn.x * dt, v[i].y + uIn.y * dt};
+        bPt[i] = {v[i].x + uOut.x * dt, v[i].y + uOut.y * dt};
+        rEff[i] = dt * tanH;
+        V2 bs = {uIn.x + uOut.x, uIn.y + uOut.y};
+        float bl = std::max(std::hypot(bs.x, bs.y), 1e-6f);
+        cen[i] = {v[i].x + (bs.x / bl) * (rEff[i] / sinH), v[i].y + (bs.y / bl) * (rEff[i] / sinH)};
+        hasArc[i] = true;
+      }
+    }
+  }
+  V2 p = {q.x, q.y};
+  float minD2 = 1e10f;
+  float sgn = 1.0f;
+  int edgeCount = isOpen ? (nPts - 1) : nPts;
+  for (int i = 0; i < edgeCount; i++) {
+    int j = (i + 1) % nPts;
+    V2 p0 = bPt[i], p1 = aPt[j];
+    V2 e = {p1.x - p0.x, p1.y - p0.y};
+    V2 w = {p.x - p0.x, p.y - p0.y};
+    float ee = e.x * e.x + e.y * e.y;
+    float h = clampf(ee > 1e-8f ? (w.x * e.x + w.y * e.y) / ee : 0.0f, 0.0f, 1.0f);
+    V2 b = {w.x - e.x * h, w.y - e.y * h};
+    minD2 = std::min(minD2, b.x * b.x + b.y * b.y);
+    if (!isOpen) {
+      bool c0 = p.y >= p0.y, c1 = p.y < p1.y, c2 = e.x * w.y > e.y * w.x;
+      if ((c0 && c1 && c2) || (!c0 && !c1 && !c2)) sgn = -sgn;
+    }
+  }
+  for (int i = 0; i < nPts; i++) {
+    if (!hasArc[i]) continue;
+    V2 p0 = aPt[i], p1 = bPt[i];
+    if (!isOpen) {
+      V2 e = {p1.x - p0.x, p1.y - p0.y};
+      V2 w = {p.x - p0.x, p.y - p0.y};
+      bool c0 = p.y >= p0.y, c1 = p.y < p1.y, c2 = e.x * w.y > e.y * w.x;
+      if ((c0 && c1 && c2) || (!c0 && !c1 && !c2)) sgn = -sgn;
+      V2 dc = {p.x - cen[i].x, p.y - cen[i].y};
+      if (dc.x * dc.x + dc.y * dc.y < rEff[i] * rEff[i]) {
+        float crP = e.x * w.y - e.y * w.x;
+        V2 wv = {v[i].x - p0.x, v[i].y - p0.y};
+        float crV = e.x * wv.y - e.y * wv.x;
+        if (crP * crV > 0.0f) sgn = -sgn;
+      }
+    }
+    V2 da = {p0.x - cen[i].x, p0.y - cen[i].y};
+    V2 db = {p1.x - cen[i].x, p1.y - cen[i].y};
+    V2 dp = {p.x - cen[i].x, p.y - cen[i].y};
+    float ab = da.x * db.y - da.y * db.x;
+    float ap = da.x * dp.y - da.y * dp.x;
+    float pb = dp.x * db.y - dp.y * db.x;
+    if (ab * ap >= 0.0f && ab * pb >= 0.0f) {
+      float ad = std::abs(std::hypot(dp.x, dp.y) - rEff[i]);
+      minD2 = std::min(minD2, ad * ad);
+    }
+  }
+  float d2 = std::sqrt(minD2);
+  d2 = isOpen ? (d2 - std::max(0.015f, o.size.x)) : (sgn * d2);
+  float rv = std::min(o.rnd, std::max(0.0f, o.size.z - 0.005f));
+  float wx = d2 + rv;
+  float wy = std::abs(q.z) - std::max(o.size.z - rv, 0.005f);
+  return std::min(std::max(wx, wy), 0.0f) + std::hypot(std::max(wx, 0.0f), std::max(wy, 0.0f)) - rv;
+}
+
 static float sdTrapezoidCpu(Vec3 q, const Shape& o) {
   float r1 = o.size.x, r2 = std::max(0.0f, o.trapTopWidth), he = o.size.y, hz = o.size.z, off = o.trapTopOffset;
   float vx[4] = {-r1, r1, off + r2, off - r2};
@@ -277,6 +417,7 @@ static CpuHit evalFlat(const std::vector<FlatEntry>& flat, Vec3 p, int* outPick 
     else if (o.type == SHAPE_PYRAMID) d = sdPyramidCpu(q, s.x, s.y);
     else if (o.type == SHAPE_CURVE) d = sdCurveCpu(q, o);
     else if (o.type == SHAPE_TRAPEZOID) d = sdTrapezoidCpu(q, o);
+    else if (o.type == SHAPE_POLYGON) d = sdVarFilletPolyCpu(q, o);
     else if (o.type == SHAPE_IMAGE || o.type == SHAPE_TEXT) {
       Vec3 w = {std::abs(q.x) - s.x, std::abs(q.y) - s.y, std::abs(q.z) - s.z};
       d = std::hypot(std::max(w.x, 0.0f), std::max(w.y, 0.0f), std::max(w.z, 0.0f)) + std::min(std::max({w.x, w.y, w.z}), 0.0f);

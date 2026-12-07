@@ -12,10 +12,12 @@
 #include <algorithm>
 #include <filesystem>
 #include <chrono>
+#include <unordered_map>
 
 static const char* SHAPE_NAMES[] = {
   "Sphere", "Box", "Torus", "Cylinder", "Capsule", "Image",
-  "Cone", "Ellipsoid", "Hex Prism", "Pyramid", "Text", "Group", "Curve", "Trapezoid"
+  "Cone", "Ellipsoid", "Hex Prism", "Pyramid", "Text", "Group", "Curve", "Trapezoid",
+  "Polygon", "Instance"
 };
 static const char* CSG_NAMES[] = {"Union", "Subtract", "Intersect", "Paint"};
 static const char* CSG_SHORT[] = {"", "[sub]", "[int]", "[pnt]"};
@@ -40,6 +42,8 @@ static int shapeToIcon(int type) {
     case SHAPE_ELLIPSOID: return 0;
     case SHAPE_HEXPRISM:  return 3;
     case SHAPE_PYRAMID:   return 5;
+    case SHAPE_POLYGON:   return 6;
+    case SHAPE_INSTANCE:  return 8;
     default:              return 1;
   }
 }
@@ -153,10 +157,77 @@ static void addNewShape(SceneState& state, int type, const Vec3* atPos = nullptr
     for (int i = 0; i < 8; i++) s.cr[i] = 0.09f;
   }
   if (type == SHAPE_TRAPEZOID) { s.col = SceneState::hexCol(0xe59a4a); s.size = {0.5f, 0.5f, 0.25f}; s.trapTopWidth = 0.22f; }
+  if (type == SHAPE_POLYGON) {
+    s.col = SceneState::hexCol(0x52c4b8);
+    s.size = {0.09f, 0.5f, 0.20f};
+    s.rnd = 0.025f;
+    s.curveCount = 5;
+    s.polyOpen = false;
+    s.cp[0] = {-0.55f,  0.50f, 0.0f};
+    s.cp[1] = { 0.55f,  0.50f, 0.0f};
+    s.cp[2] = { 0.60f, -0.15f, 0.0f};
+    s.cp[3] = { 0.00f, -0.68f, 0.0f};
+    s.cp[4] = {-0.60f, -0.15f, 0.0f};
+    s.cr[0] = 0.16f; s.cr[1] = 0.04f; s.cr[2] = 0.18f; s.cr[3] = 0.06f; s.cr[4] = 0.18f;
+    s.cr[5] = 0.10f; s.cr[6] = 0.10f; s.cr[7] = 0.10f;
+  }
   if (atPos) s.pos = *atPos;
   state.ops.push_back(s);
   state.selId = s.id;
   state.commitUndo();
+  state.sceneDirty = state.renderDirty = true;
+}
+
+static void createGroupInstance(SceneState& state, int groupId) {
+  if ((int)state.ops.size() >= MAX_GPU_SHAPES) return;
+  const Shape* src = nullptr;
+  for (const auto& s : state.ops) if (s.id == groupId && s.type == SHAPE_GROUP) { src = &s; break; }
+  if (!src) return;
+  Shape inst = state.mk(src->name + " Inst", SHAPE_INSTANCE);
+  inst.instanceOf = src->id;
+  inst.instanceScale = 1.0f;
+  inst.pos = src->pos + Vec3{1.15f, 0.0f, 0.0f};
+  inst.rot = src->rot;
+  inst.op = src->op;
+  inst.k = src->k;
+  inst.col = SceneState::hexCol(0x48c8e8);
+  state.ops.push_back(inst);
+  state.selId = inst.id;
+  state.selMeshId = -1;
+  state.commitUndo("Create Instance of " + src->name);
+  state.sceneDirty = state.renderDirty = true;
+  state.statusMsg = "Created linked instance of \"" + src->name + "\".";
+}
+
+static void unlinkInstanceToGroup(SceneState& state, int instIdx) {
+  if (instIdx < 0 || instIdx >= (int)state.ops.size()) return;
+  Shape inst = state.ops[instIdx];
+  if (inst.type != SHAPE_INSTANCE) return;
+  std::vector<int> desc;
+  collectGroupDescendants(state.ops, inst.instanceOf, desc);
+  if ((int)state.ops.size() + (int)desc.size() >= MAX_GPU_SHAPES) return;
+  Shape grp = state.mk(inst.name + " (Unique)", SHAPE_GROUP);
+  grp.pos = inst.pos; grp.rot = inst.rot; grp.op = inst.op; grp.k = inst.k; grp.parentId = inst.parentId;
+  std::unordered_map<int, int> idMap;
+  idMap[inst.instanceOf] = grp.id;
+  std::vector<Shape> clones;
+  clones.push_back(grp);
+  for (int di : desc) {
+    Shape c = scaleLeafShapeUniform(state.ops[di], inst.instanceScale);
+    int oldId = c.id;
+    c.id = state.allocId();
+    c.pos = state.ops[di].pos * inst.instanceScale;
+    idMap[oldId] = c.id;
+    clones.push_back(c);
+  }
+  for (size_t i = 1; i < clones.size(); i++) {
+    auto it = idMap.find(clones[i].parentId);
+    clones[i].parentId = (it != idMap.end()) ? it->second : grp.id;
+  }
+  state.ops.erase(state.ops.begin() + instIdx);
+  for (auto& c : clones) state.ops.push_back(c);
+  state.selId = grp.id;
+  state.commitUndo("Unlink Instance -> " + grp.name);
   state.sceneDirty = state.renderDirty = true;
 }
 
@@ -620,6 +691,17 @@ static void drawShapeContextItems(UiContext& ui, SceneState& state, TextureBank&
     beginInlineRename(ui, o->id, o->name, false);
     return;
   }
+  if (o->type == SHAPE_GROUP) {
+    if (ImGui::MenuItem("Create Linked Instance")) {
+      createGroupInstance(state, o->id);
+      return;
+    }
+  } else if (o->type == SHAPE_INSTANCE) {
+    if (ImGui::MenuItem("Unlink (Make Unique Group)")) {
+      unlinkInstanceToGroup(state, idx);
+      return;
+    }
+  }
   ImGui::Separator();
 
   if (ImGui::BeginMenu("CSG Operation")) {
@@ -809,7 +891,7 @@ static void drawGizmosAndViewCube(UiContext& ui, SceneState& state, int winW, in
 
   ImVec2 cpScr[8];
   bool cpVis[8] = {false,false,false,false,false,false,false,false};
-  int cpCount = (o->type == SHAPE_CURVE) ? std::clamp(o->curveCount, 3, 8) : 0;
+  int cpCount = (o->type == SHAPE_CURVE || o->type == SHAPE_POLYGON) ? std::clamp(o->curveCount, 3, 8) : 0;
   if (cpCount > 0) {
     for (int i = 0; i < cpCount; i++) {
       Vec3 lp = o->cp[i]; if (o->curve2D) lp.z = 0.0f;
@@ -1000,6 +1082,7 @@ static void drawGizmosAndViewCube(UiContext& ui, SceneState& state, int winW, in
     if (!ui.gizmoDragging && state.gizmoMode == 1 && std::abs(std::hypot(io.MousePos.x - cx, io.MousePos.y - cy) - 28.0f) < 8.0f) {
       ui.gizmoDragging = true; ui.gizmoActiveKind = 8;
       ui.dragStartSize = o->size; ui.dragStartPos = o->pos; ui.dragStartRot = o->rot;
+      ui.dragStartVal = o->instanceScale;
       ui.dragStartMouseX = io.MousePos.x; ui.dragStartMouseY = io.MousePos.y;
       if (o->type == SHAPE_GROUP) ui.dragGroupSnap = state.ops;
       if (io.KeyShift && state.arrayDupCount > 1) spawnArrayDupsIfNeeded(ui, state, o);
@@ -1099,7 +1182,7 @@ static void drawGizmosAndViewCube(UiContext& ui, SceneState& state, int winW, in
         if (rayPlaneHit(ro, rd, ui.dragWorldP0, C.fw, h)) {
           Vec3 ld = m3MulVec(ui.dragR0, h - ui.dragPlaneHit0);
           Vec3 np = ui.dragStartCp + ld;
-          np = {snapV(np.x), snapV(np.y), o->curve2D ? 0.0f : snapV(np.z)};
+          np = {snapV(np.x), snapV(np.y), (o->curve2D || o->type == SHAPE_POLYGON) ? 0.0f : snapV(np.z)};
           if (ui.gizmoAxis >= 0 && ui.gizmoAxis < 8) o->cp[ui.gizmoAxis] = np;
           state.sceneDirty = state.renderDirty = true;
         }
@@ -1138,6 +1221,10 @@ static void drawGizmosAndViewCube(UiContext& ui, SceneState& state, int winW, in
           applyGroupScaleFromSnapshot(state.ops, ui.dragGroupSnap, o->id, {fac, fac, fac}, state.scaleDistMode);
           state.sceneDirty = state.renderDirty = true;
           char hb[64]; std::snprintf(hb, sizeof(hb), "Group Scale: %.2fx", fac); ui.gizmoHudText = hb;
+        } else if (o->type == SHAPE_INSTANCE) {
+          o->instanceScale = clampf(ui.dragStartVal * fac, 0.05f, 10.0f);
+          state.sceneDirty = state.renderDirty = true;
+          char hb[64]; std::snprintf(hb, sizeof(hb), "Instance Scale: %.2fx", o->instanceScale); ui.gizmoHudText = hb;
         } else {
           o->size = {clampf(ui.dragStartSize.x * fac, 0.02f, 4.0f),
                      clampf(ui.dragStartSize.y * fac, 0.02f, 4.0f),
@@ -1385,6 +1472,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
     }
     if (ImGui::BeginMenu("View")) {
       if (ImGui::MenuItem("Toggle Studio Panels", "Tab", ui.showInspector)) { ui.showInspector = !ui.showInspector; state.renderDirty = true; }
+      if (ImGui::MenuItem("Scene Editor", nullptr, ui.showSceneEditor)) { ui.showSceneEditor = !ui.showSceneEditor; }
       if (ImGui::MenuItem("History Window", nullptr, ui.showHistoryWindow)) { ui.showHistoryWindow = !ui.showHistoryWindow; }
       if (ImGui::MenuItem("Toggle Ortho / Persp", "O", state.G.ortho)) { state.G.ortho = !state.G.ortho; state.renderDirty = true; }
       if (ImGui::MenuItem("Settings...")) ui.showSettings = true;
@@ -1453,7 +1541,10 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
 
     // Groups section
     ImGui::TextDisabled("Objects / Groups");
-    ImGui::SameLine(sceneW - 38.0f);
+    ImGui::SameLine(sceneW - 88.0f * ui.uiScale);
+    if (ImGui::SmallButton("Editor")) ui.showSceneEditor = !ui.showSceneEditor;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open Scene Editor (Hierarchy, Instancing, Drag-Reparent)");
+    ImGui::SameLine(0, 4);
     if (iconButton(texBank, "##addgrp", 8, 14, false, "New Group")) addNewShape(state, SHAPE_GROUP);
     ImGui::BeginChild("##grps", ImVec2(0, 82.0f * ui.uiScale), true);
     for (int i = 0; i < (int)state.ops.size(); i++) {
@@ -1516,7 +1607,8 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
         }
       } else {
         char lbl[96];
-        std::snprintf(lbl, sizeof(lbl), "%03d %s %s", i, s.name.c_str(), s.type == SHAPE_GROUP ? "" : CSG_SHORT[s.op]);
+        const char* tag = (s.type == SHAPE_GROUP) ? "" : (s.type == SHAPE_INSTANCE ? "[INST]" : CSG_SHORT[s.op]);
+        std::snprintf(lbl, sizeof(lbl), "%03d %s %s", i, s.name.c_str(), tag);
         if (ImGui::Selectable(lbl, s.id == state.selId, ImGuiSelectableFlags_AllowDoubleClick)) {
           state.selId = s.id; state.selMeshId = -1;
           if (ImGui::IsMouseDoubleClicked(0)) beginInlineRename(ui, s.id, s.name, false);
@@ -1642,6 +1734,14 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       if (txtAct) ImGui::PopStyleColor();
       if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add 3D Text Shape (with selectable fonts)");
     }
+    ImGui::SameLine(0, 4);
+    {
+      bool polyAct = (state.selected() && state.selected()->type == SHAPE_POLYGON);
+      if (polyAct) ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.32f, 0.77f, 0.72f, 1.0f));
+      if (ImGui::Button("Poly##p_poly", ImVec2(btnSz + 14.0f, btnSz + 6.0f))) addNewShape(state, SHAPE_POLYGON);
+      if (polyAct) ImGui::PopStyleColor();
+      if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add Variable-Fillet Polygon / Polyline (per-vertex rounding)");
+    }
 
     int totSchem = totalSchematicCount();
     char schemHdr[64];
@@ -1739,6 +1839,85 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       if (o->type == SHAPE_TRAPEZOID) {
         chg |= ImGui::SliderFloat("Top W", &o->trapTopWidth, 0.0f, 2.0f);
         chg |= ImGui::SliderFloat("Vertex", &o->trapTopOffset, -1.5f, 1.5f);
+      }
+      if (o->type == SHAPE_POLYGON) {
+        o->curveCount = std::clamp(o->curveCount, 3, 8);
+        ImGui::TextColored(ImVec4(0.38f, 0.85f, 0.80f, 1.0f), "Variable Fillet %s (%d pts)", o->polyOpen ? "Polyline" : "Polygon", o->curveCount);
+        if (ImGui::Checkbox("Open Polyline", &o->polyOpen)) { state.commitUndo(); chg = true; }
+        chg |= ImGui::SliderFloat("Depth (Z)", &o->size.z, 0.01f, 2.0f);
+        if (o->polyOpen) chg |= ImGui::SliderFloat("Line Width", &o->size.x, 0.015f, 0.5f);
+        if (ImGui::SmallButton("+ Vertex") && o->curveCount < 8) {
+          int n = o->curveCount;
+          o->cp[n] = (o->cp[n - 1] + o->cp[0]) * 0.5f;
+          o->cp[n].z = 0.0f;
+          o->cr[n] = o->cr[n - 1];
+          o->curveCount++;
+          state.commitUndo(); chg = true;
+        }
+        ImGui::SameLine(0, 4);
+        if (ImGui::SmallButton("- Vertex") && o->curveCount > 3) {
+          o->curveCount--;
+          state.commitUndo(); chg = true;
+        }
+        ImGui::SameLine(0, 4);
+        if (ImGui::SmallButton("All Sharp")) {
+          for (int i = 0; i < 8; i++) o->cr[i] = 0.0f;
+          state.commitUndo(); chg = true;
+        }
+        // Quick profile presets
+        if (ImGui::SmallButton("Shield")) {
+          o->polyOpen = false; o->curveCount = 5;
+          o->cp[0] = {-0.55f, 0.50f, 0}; o->cp[1] = {0.55f, 0.50f, 0}; o->cp[2] = {0.60f, -0.15f, 0};
+          o->cp[3] = {0.0f, -0.68f, 0};  o->cp[4] = {-0.60f, -0.15f, 0};
+          o->cr[0] = 0.16f; o->cr[1] = 0.04f; o->cr[2] = 0.18f; o->cr[3] = 0.06f; o->cr[4] = 0.18f;
+          state.commitUndo(); chg = true;
+        }
+        ImGui::SameLine(0, 3);
+        if (ImGui::SmallButton("L-Bracket")) {
+          o->polyOpen = false; o->curveCount = 6;
+          o->cp[0] = {-0.6f, 0.6f, 0}; o->cp[1] = {-0.15f, 0.6f, 0}; o->cp[2] = {-0.15f, -0.15f, 0};
+          o->cp[3] = {0.6f, -0.15f, 0}; o->cp[4] = {0.6f, -0.6f, 0}; o->cp[5] = {-0.6f, -0.6f, 0};
+          o->cr[0] = 0.08f; o->cr[1] = 0.08f; o->cr[2] = 0.20f; o->cr[3] = 0.08f; o->cr[4] = 0.08f; o->cr[5] = 0.16f;
+          state.commitUndo(); chg = true;
+        }
+        ImGui::SameLine(0, 3);
+        if (ImGui::SmallButton("ZigZag")) {
+          o->polyOpen = true; o->curveCount = 4; o->size.x = 0.08f;
+          o->cp[0] = {-0.7f, -0.4f, 0}; o->cp[1] = {-0.2f, 0.45f, 0}; o->cp[2] = {0.25f, -0.35f, 0}; o->cp[3] = {0.75f, 0.45f, 0};
+          o->cr[0] = 0.0f; o->cr[1] = 0.22f; o->cr[2] = 0.08f; o->cr[3] = 0.0f;
+          state.commitUndo(); chg = true;
+        }
+        ImGui::TextDisabled("Per-Vertex Fillet Radii (drag pts in 3D):");
+        for (int vi = 0; vi < o->curveCount; vi++) {
+          char flbl[32];
+          std::snprintf(flbl, sizeof(flbl), "V%d Fillet##pf%d", vi, vi);
+          chg |= ImGui::SliderFloat(flbl, &o->cr[vi], 0.0f, 0.45f, "%.3f");
+        }
+      }
+      if (o->type == SHAPE_INSTANCE) {
+        ImGui::TextColored(ImVec4(0.35f, 0.82f, 0.95f, 1.0f), "Linked Group Instance");
+        std::string tgtName = "(Missing Group)";
+        for (const auto& g : state.ops) if (g.id == o->instanceOf && g.type == SHAPE_GROUP) { tgtName = g.name; break; }
+        if (ImGui::BeginCombo("Source Group", tgtName.c_str())) {
+          for (const auto& g : state.ops) {
+            if (g.type != SHAPE_GROUP) continue;
+            bool isTgt = (g.id == o->instanceOf);
+            if (ImGui::Selectable(g.name.c_str(), isTgt)) {
+              o->instanceOf = g.id;
+              state.commitUndo("Retarget Instance -> " + g.name);
+              chg = true;
+            }
+          }
+          ImGui::EndCombo();
+        }
+        chg |= ImGui::SliderFloat("Scale", &o->instanceScale, 0.10f, 5.0f, "%.2fx");
+        if (ImGui::Button("Select Source Group", ImVec2(-1, 0))) {
+          for (const auto& g : state.ops) if (g.id == o->instanceOf) { state.selId = g.id; break; }
+        }
+        if (ImGui::Button("Unlink (Make Unique Copy)", ImVec2(-1, 0))) {
+          unlinkInstanceToGroup(state, state.selectedIndex());
+          chg = true;
+        }
       }
       if (o->type == SHAPE_CURVE) {
         o->curveCount = std::clamp(o->curveCount, 3, 8);
@@ -2336,7 +2515,10 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
           }
         }
         ImGui::Separator();
-      } else if (o->type != SHAPE_CURVE) {
+      } else if (o->type == SHAPE_INSTANCE) {
+        ImGui::TextColored(ImVec4(0.35f, 0.82f, 0.95f, 1.0f), "Linked Instance");
+        chg |= raySliderFloat(texBank, "Inst Scale", o->instanceScale, 0.10f, 5.0f, 1.0f, state, "%.2fx");
+      } else if (o->type != SHAPE_CURVE && o->type != SHAPE_POLYGON) {
         chg |= rayAxisVec3("Size", o->size, 0.01f, 0.02f, 4.0f, 0.5f, state);
       }
       chg |= rayAxisVec3("Position", o->pos, 0.01f, -8.0f, 8.0f, 0.0f, state);
@@ -2858,7 +3040,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.30f, 1.0f), "Viewport");
       ImGui::Separator();
       if (ImGui::BeginMenu("Add Shape Here")) {
-        static const int ADD_T[] = {SHAPE_SPHERE, SHAPE_BOX, SHAPE_TORUS, SHAPE_CYLINDER, SHAPE_CAPSULE, SHAPE_CONE, SHAPE_TRAPEZOID, SHAPE_CURVE, SHAPE_GROUP};
+        static const int ADD_T[] = {SHAPE_SPHERE, SHAPE_BOX, SHAPE_TORUS, SHAPE_CYLINDER, SHAPE_CAPSULE, SHAPE_CONE, SHAPE_TRAPEZOID, SHAPE_CURVE, SHAPE_POLYGON, SHAPE_GROUP};
         for (int t : ADD_T) {
           if (ImGui::MenuItem(SHAPE_NAMES[t])) addNewShape(state, t, &ui.ctxDropPos);
         }
@@ -2920,6 +3102,218 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
     if (ImGui::Begin("History##floating_hist", &ui.showHistoryWindow)) {
       ImGui::TextDisabled("Click any step to jump directly to that state.");
       drawHistoryList(ui, state, -1.0f);
+    }
+    ImGui::End();
+  }
+
+  // Interactive Scene Editor Window (Hierarchical Outliner, Search, Drag-Reparent, Instancing, Solo/Bulk)
+  if (ui.showSceneEditor) {
+    ImGui::SetNextWindowSize(ImVec2(420.0f * ui.uiScale, 520.0f * ui.uiScale), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("Scene Editor##scene_ed", &ui.showSceneEditor)) {
+      // Scene stats & GPU slot budget
+      int nGrp = 0, nInst = 0, nLeaf = 0;
+      for (const auto& s : state.ops) {
+        if (s.type == SHAPE_GROUP) nGrp++;
+        else if (s.type == SHAPE_INSTANCE) nInst++;
+        else nLeaf++;
+      }
+      int flatSlots = (int)flattenScene(state.ops).size();
+      ImGui::TextDisabled("Groups: %d  |  Instances: %d  |  Strokes: %d  |  GPU Slots: %d/%d",
+                          nGrp, nInst, nLeaf, flatSlots, MAX_GPU_SHAPES);
+
+      // Search filter
+      ImGui::SetNextItemWidth(-64.0f * ui.uiScale);
+      ImGui::InputTextWithHint("##se_filter", "Filter by name or type...", ui.sceneEditorFilter, sizeof(ui.sceneEditorFilter));
+      ImGui::SameLine(0, 4);
+      if (ImGui::SmallButton("Clear##se_clr")) ui.sceneEditorFilter[0] = '\0';
+
+      // Quick toolbar
+      if (ImGui::SmallButton("+ Group##se")) addNewShape(state, SHAPE_GROUP);
+      ImGui::SameLine(0, 4);
+      if (ImGui::SmallButton("+ Polygon##se")) addNewShape(state, SHAPE_POLYGON);
+      ImGui::SameLine(0, 4);
+      Shape* selObj = state.selected();
+      bool canInst = (selObj && selObj->type == SHAPE_GROUP);
+      if (!canInst) ImGui::BeginDisabled();
+      if (ImGui::SmallButton("+ Instance##se") && canInst) createGroupInstance(state, selObj->id);
+      if (!canInst) ImGui::EndDisabled();
+      ImGui::SameLine(0, 4);
+      if (ImGui::SmallButton("Show All##se")) {
+        for (auto& s : state.ops) s.vis = true;
+        state.commitUndo("Show All Strokes");
+        state.sceneDirty = state.renderDirty = true;
+      }
+      ImGui::SameLine(0, 4);
+      if (ImGui::SmallButton("Solo##se") && selObj) {
+        std::vector<int> keep;
+        if (selObj->type == SHAPE_GROUP) collectGroupDescendants(state.ops, selObj->id, keep);
+        for (int i = 0; i < (int)state.ops.size(); i++) {
+          bool k = (state.ops[i].id == selObj->id);
+          for (int di : keep) if (di == i) k = true;
+          state.ops[i].vis = k;
+        }
+        state.commitUndo("Solo " + selObj->name);
+        state.sceneDirty = state.renderDirty = true;
+      }
+
+      // Drop target bar to unparent to root
+      ImGui::Button("Drop Stroke Here -> Unparent to Root", ImVec2(-1, 0));
+      if (ImGui::BeginDragDropTarget()) {
+        if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload("BRAY_SHAPE_ID")) {
+          int movedId = *(const int*)pl->Data;
+          for (auto& s : state.ops) {
+            if (s.id == movedId && s.parentId >= 0) {
+              s.parentId = -1;
+              state.commitUndo("Unparent " + s.name);
+              state.sceneDirty = state.renderDirty = true;
+              break;
+            }
+          }
+        }
+        ImGui::EndDragDropTarget();
+      }
+
+      // Lowercase filter helper
+      std::string flt = ui.sceneEditorFilter;
+      for (char& c : flt) c = (char)std::tolower((unsigned char)c);
+      auto matchesFilter = [&](const Shape& s) -> bool {
+        if (flt.empty()) return true;
+        std::string lo = s.name + " " + SHAPE_NAMES[std::clamp(s.type, 0, 15)];
+        for (char& c : lo) c = (char)std::tolower((unsigned char)c);
+        return lo.find(flt) != std::string::npos;
+      };
+      auto isDescendantOf = [&](int candidateChildId, int ancestorId) -> bool {
+        int pid = candidateChildId;
+        for (int d = 0; pid >= 0 && d < 16; d++) {
+          if (pid == ancestorId) return true;
+          const Shape* cur = nullptr;
+          for (const auto& s : state.ops) if (s.id == pid) { cur = &s; break; }
+          if (!cur) break;
+          pid = cur->parentId;
+        }
+        return false;
+      };
+
+      // Hierarchical tree
+      int pendingDeleteIdx = -1;
+      int pendingInstGroupId = -1;
+      ImGui::BeginChild("##se_tree", ImVec2(0, 0), true);
+
+      auto drawNode = [&](auto& self, int idx, int depth) -> void {
+        if (idx < 0 || idx >= (int)state.ops.size() || depth > 8) return;
+        Shape& s = state.ops[idx];
+        bool isGrp = (s.type == SHAPE_GROUP);
+        bool isInst = (s.type == SHAPE_INSTANCE);
+        bool visMatch = matchesFilter(s);
+        if (!visMatch && isGrp) {
+          std::vector<int> desc;
+          collectGroupDescendants(state.ops, s.id, desc);
+          for (int di : desc) if (matchesFilter(state.ops[di])) { visMatch = true; break; }
+        }
+        if (!visMatch) return;
+
+        ImGui::PushID(s.id);
+        ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_AllowOverlap;
+        if (!isGrp) flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
+        if (s.id == state.selId) flags |= ImGuiTreeNodeFlags_Selected;
+        if (isGrp && !flt.empty()) flags |= ImGuiTreeNodeFlags_DefaultOpen;
+
+        std::string rowLbl = s.name;
+        if (isInst) {
+          std::string tn = "?";
+          for (const auto& g : state.ops) if (g.id == s.instanceOf) { tn = g.name; break; }
+          rowLbl += "  [INST -> " + tn + "]";
+        } else if (!isGrp) {
+          rowLbl += std::string("  (") + SHAPE_NAMES[std::clamp(s.type, 0, 15)] + ")";
+          if (s.op != CSG_UNION) rowLbl += std::string(" ") + CSG_SHORT[s.op];
+        }
+
+        if (isGrp) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.72f, 0.36f, 1.0f));
+        else if (isInst) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.38f, 0.85f, 0.96f, 1.0f));
+        else if (!s.vis) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.50f, 0.52f, 0.58f, 0.7f));
+
+        bool open = ImGui::TreeNodeEx("##tn", flags, "%s", rowLbl.c_str());
+        if (isGrp || isInst || !s.vis) ImGui::PopStyleColor();
+
+        if (ImGui::IsItemClicked(0)) {
+          state.selId = s.id; state.selMeshId = -1;
+          if (ImGui::IsMouseDoubleClicked(0)) beginInlineRename(ui, s.id, s.name, false);
+        }
+        if (ImGui::BeginPopupContextItem("##se_ctx")) {
+          drawShapeContextItems(ui, state, texBank, idx);
+          ImGui::EndPopup();
+        }
+        if (ImGui::BeginDragDropSource()) {
+          int dragId = s.id;
+          ImGui::SetDragDropPayload("BRAY_SHAPE_ID", &dragId, sizeof(int));
+          ImGui::Text("Move %s", s.name.c_str());
+          ImGui::EndDragDropSource();
+        }
+        if (isGrp && ImGui::BeginDragDropTarget()) {
+          if (const ImGuiPayload* pl = ImGui::AcceptDragDropPayload("BRAY_SHAPE_ID")) {
+            int movedId = *(const int*)pl->Data;
+            if (movedId != s.id && !isDescendantOf(s.id, movedId)) {
+              for (auto& m : state.ops) {
+                if (m.id == movedId) {
+                  m.parentId = s.id;
+                  state.commitUndo("Parent " + m.name + " -> " + s.name);
+                  state.sceneDirty = state.renderDirty = true;
+                  break;
+                }
+              }
+            }
+          }
+          ImGui::EndDragDropTarget();
+        }
+
+        // Right-aligned quick action buttons
+        float rxBtn = ImGui::GetWindowContentRegionMax().x - (isGrp ? 98.0f : 66.0f) * ui.uiScale;
+        if (rxBtn > ImGui::GetCursorPosX()) ImGui::SameLine(rxBtn);
+        else ImGui::SameLine();
+        if (ImGui::SmallButton(s.vis ? "V" : "-")) {
+          s.vis = !s.vis; state.commitUndo(); state.sceneDirty = state.renderDirty = true;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Toggle Visibility");
+        ImGui::SameLine(0, 2);
+        if (isGrp) {
+          if (ImGui::SmallButton("+I")) pendingInstGroupId = s.id;
+          if (ImGui::IsItemHovered()) ImGui::SetTooltip("Create Linked Instance");
+          ImGui::SameLine(0, 2);
+        }
+        if (ImGui::SmallButton("F")) focusCameraOnShape(state, &s);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Focus Camera");
+        ImGui::SameLine(0, 2);
+        if (ImGui::SmallButton("X")) pendingDeleteIdx = idx;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Delete");
+
+        if (isGrp && open) {
+          for (int ci = 0; ci < (int)state.ops.size(); ci++) {
+            if (state.ops[ci].parentId == s.id) self(self, ci, depth + 1);
+          }
+          ImGui::TreePop();
+        }
+        ImGui::PopID();
+      };
+
+      for (int i = 0; i < (int)state.ops.size(); i++) {
+        bool hasGroupParent = false;
+        if (state.ops[i].parentId >= 0) {
+          for (const auto& p : state.ops) {
+            if (p.id == state.ops[i].parentId && p.type == SHAPE_GROUP) { hasGroupParent = true; break; }
+          }
+        }
+        if (!hasGroupParent) drawNode(drawNode, i, 0);
+      }
+
+      if (pendingInstGroupId >= 0) createGroupInstance(state, pendingInstGroupId);
+      if (pendingDeleteIdx >= 0 && pendingDeleteIdx < (int)state.ops.size()) {
+        state.ops.erase(state.ops.begin() + pendingDeleteIdx);
+        state.selId = state.ops.empty() ? -1 : state.ops[std::min(pendingDeleteIdx, (int)state.ops.size() - 1)].id;
+        state.commitUndo();
+        state.sceneDirty = state.renderDirty = true;
+      }
+
+      ImGui::EndChild();
     }
     ImGui::End();
   }
