@@ -371,7 +371,7 @@ def _write_gallery_html(out_dir: str, prompt_groups: list[dict]) -> str:
         if not win:
             continue
 
-        def _render_block(title: str, cand: dict, badge_cls: str) -> str:
+        def _render_block(title: str, cand: dict, badge_cls: str, is_winner: bool = False) -> str:
             sc = cand["score"]
             vpaths = []
             for vn in ("view_iso.png", "view_front.png", "view_side.png", "view_top.png"):
@@ -380,19 +380,26 @@ def _write_gallery_html(out_dir: str, prompt_groups: list[dict]) -> str:
                     rel = os.path.relpath(vp, out_dir).replace("\\", "/")
                     vpaths.append(f'<img src="{html.escape(rel)}" alt="{vn}"/>')
             fb = ", ".join(sc.get("feedback") or []) or "clean"
+            copy_btn = ""
+            if is_winner:
+                golden_line = json.dumps({"prompt": p, "output": cand.get("dsl", {})}, separators=(",", ":"))
+                copy_btn = (
+                    f' <button class="copy-btn" data-jsonl="{html.escape(golden_line)}" '
+                    f'onclick="copyGolden(this)">Copy Golden JSONL</button>'
+                )
             return (
                 f'<div class="cand {badge_cls}">'
                 f'<div class="meta"><strong>{title}</strong> '
                 f'Reward: <b>{sc["reward"]:.3f}</b> | '
                 f'Shapes: {sc["shape_count"]} | Comps: {sc["connected_components"]} | '
-                f'Origin: {html.escape(cand["origin"])}</div>'
+                f'Origin: {html.escape(cand["origin"])}{copy_btn}</div>'
                 f'<div class="fb">{html.escape(fb)}</div>'
                 f'<div class="views">{"".join(vpaths)}</div>'
                 f'</div>'
             )
 
-        win_html = _render_block("WINNER", win, "win")
-        los_html = _render_block("REJECTED", los, "los") if (los and los["cid"] != win["cid"]) else ""
+        win_html = _render_block("WINNER", win, "win", True)
+        los_html = _render_block("REJECTED", los, "los", False) if (los and los["cid"] != win["cid"]) else ""
         cards.append(f'<div class="card"><h3>{html.escape(p)}</h3><div class="pair">{win_html}{los_html}</div></div>')
 
     doc = f"""<!doctype html>
@@ -411,7 +418,17 @@ h1 {{ color:#ffaa44; margin-bottom:6px; }}
 .fb {{ font-size:12px; color:#9aa4b4; margin-bottom:10px; }}
 .views {{ display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; }}
 .views img {{ width:100%; border-radius:6px; background:#0d1016; }}
-</style></head><body>
+.copy-btn {{ float:right; background:#2b3242; color:#ffd084; border:1px solid #444f66; border-radius:5px; padding:2px 8px; cursor:pointer; font-size:11px; }}
+.copy-btn:hover {{ background:#3a4458; }}
+</style>
+<script>
+function copyGolden(btn) {{
+  var txt = btn.getAttribute('data-jsonl');
+  if (navigator.clipboard) navigator.clipboard.writeText(txt);
+  btn.textContent = 'Copied!';
+  setTimeout(function() {{ btn.textContent = 'Copy Golden JSONL'; }}, 1500);
+}}
+</script></head><body>
 <h1>BlendRay Stochastic Mining &amp; Evolutionary SDF Gallery</h1>
 <div class="sub">Prompts evaluated: {len(cards)} &bull; 4 canonical GPU renders per winner/loser (Iso / Front / Side / Top)</div>
 {"".join(cards)}

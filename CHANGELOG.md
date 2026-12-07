@@ -4,6 +4,10 @@ All notable changes to BlendRay are documented in this file.
 
 ## [Unreleased]
 ### Added
+- Implemented **Phases 4–6 of BlendRay's Verifier-Grounded Recursive Self-Learning Pipeline**:
+  - Added frozen 50-prompt held-out evaluation benchmark (`plugins/ai_worker/eval_50.jsonl`, 5 unseen prompts per category across all 10 categories) and 1-click **"Copy Golden JSONL"** buttons in HTML contact sheets (`stochastic_miner.py`, `self_learn.py`).
+  - Created recursive orchestrator `plugins/ai_worker/self_learn.py` with `mine` (failure-driven curriculum prompt fuzzer + persistent replay buffers), `mix` (>=45% Golden Anchor anti-collapse safeguard + user-saved 3x boost + synthetic structural-contrast DPO pairs), `eval` (deterministic `eval_50.jsonl` scorer + per-category breakdown + gallery), and `promote` (strict improvement gate installing `models/blendray-sdf-1.5b-active.gguf`).
+  - Upgraded `plugins/ai_worker/train_lora.py` and `plugins/ai_worker/train_blendray_sdf_colab.ipynb` to 2-stage **QLoRA SFT + `trl.DPOTrainer` preference alignment** (`--dpo`, `--dpo-epochs`, `--dpo-lr`, `--dpo-beta`).
 - Implemented **Phases 1–3 of BlendRay's Verifier-Grounded Self-Learning Harness**:
   - Added headless 4-view GPU evaluation & SDF topological verifier CLI flags (`--eval-sdf-json`, `--eval-sdf-batch`, `--res`, `--samples`) in `bench.h/.cpp` and `main.cpp`, outputting `view_front.png`, `view_iso.png`, `view_side.png`, `view_top.png` and `metrics.json` (`connected_components`, `floating_parts`, `ground_error`, `bbox_aspect_ratio`, per-view silhouette coverages, and primitive/CSG/material diversity).
   - Created `plugins/ai_worker/reward_critic.py` (`score_geometry`, `score_aesthetic_from_pngs`, and optional `VisionCritic` via HuggingFace SigLIP `google/siglip-base-patch16-224`) computing composite rewards and actionable diagnostic feedback.

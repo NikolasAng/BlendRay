@@ -14,10 +14,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Fine-tune Qwen2.5-1.5B-Instruct on BlendRay SDF JSONL pairs")
     parser.add_argument("--train", default=os.path.join("dataset", "train.jsonl"), help="Training chat JSONL path")
     parser.add_argument("--val", default=os.path.join("dataset", "val.jsonl"), help="Validation chat JSONL path")
+    parser.add_argument("--dpo", default="", help="Optional Stage B DPO preference JSONL path (chosen/rejected)")
     parser.add_argument("--base-model", default="Qwen/Qwen2.5-1.5B-Instruct", help="Base HuggingFace model ID or path")
     parser.add_argument("--out-dir", default=os.path.join("models", "lora_out"), help="Output directory for LoRA / merged HF weights")
     parser.add_argument("--epochs", type=float, default=3.0)
+    parser.add_argument("--dpo-epochs", type=float, default=1.0)
     parser.add_argument("--lr", type=float, default=2e-4)
+    parser.add_argument("--dpo-lr", type=float, default=5e-5)
+    parser.add_argument("--dpo-beta", type=float, default=0.1)
     parser.add_argument("--lora-r", type=int, default=16)
     parser.add_argument("--max-len", type=int, default=2048)
     parser.add_argument("--batch-size", type=int, default=2)
@@ -149,10 +153,62 @@ def main() -> int:
     )
     trainer.train()
 
-    adapter_dir = os.path.join(args.out_dir, "adapter")
-    model.save_pretrained(adapter_dir)
-    tokenizer.save_pretrained(adapter_dir)
-    print(f"Saved LoRA adapter -> {adapter_dir}")
+    sft_adapter_dir = os.path.join(args.out_dir, "adapter_sft")
+    model.save_pretrained(sft_adapter_dir)
+    tokenizer.save_pretrained(sft_adapter_dir)
+    print(f"Saved Stage A SFT LoRA adapter -> {sft_adapter_dir}")
+    final_adapter_dir = sft_adapter_dir
+
+    if args.dpo and os.path.isfile(args.dpo) and os.path.getsize(args.dpo) > 0:
+        try:
+            from trl import DPOConfig, DPOTrainer
+        except ImportError:
+            print("Missing package 'trl' for Stage B DPO training. Install with:")
+            print("  pip install trl")
+            return 1
+
+        dpo_raw = load_dataset("json", data_files={"train": args.dpo})["train"]
+        if len(dpo_raw) > 0:
+            def fmt_dpo(ex):
+                msgs = []
+                if ex.get("system"):
+                    msgs.append({"role": "system", "content": ex["system"]})
+                msgs.append({"role": "user", "content": ex["prompt"]})
+                return {
+                    "prompt": tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True),
+                    "chosen": ex["chosen"],
+                    "rejected": ex["rejected"],
+                }
+
+            dpo_ds = dpo_raw.map(fmt_dpo, remove_columns=dpo_raw.column_names, desc="Formatting DPO pairs")
+            dpo_cfg = DPOConfig(
+                output_dir=os.path.join(args.out_dir, "dpo"),
+                num_train_epochs=args.dpo_epochs,
+                max_steps=args.max_steps,
+                per_device_train_batch_size=1,
+                gradient_accumulation_steps=args.grad_accum,
+                learning_rate=args.dpo_lr,
+                beta=args.dpo_beta,
+                max_length=args.max_len,
+                max_prompt_length=min(1200, args.max_len // 2 + 176),
+                fp16=has_cuda,
+                logging_steps=10,
+                report_to="none",
+                use_cpu=not has_cuda,
+            )
+            dpo_trainer = DPOTrainer(
+                model=model,
+                ref_model=None,
+                args=dpo_cfg,
+                train_dataset=dpo_ds,
+                processing_class=tokenizer,
+            )
+            dpo_trainer.train()
+            dpo_adapter_dir = os.path.join(args.out_dir, "adapter_dpo")
+            model.save_pretrained(dpo_adapter_dir)
+            tokenizer.save_pretrained(dpo_adapter_dir)
+            final_adapter_dir = dpo_adapter_dir
+            print(f"Saved Stage B DPO LoRA adapter -> {dpo_adapter_dir}")
 
     if args.merge:
         from peft import PeftModel
@@ -164,14 +220,16 @@ def main() -> int:
             device_map="auto" if has_cuda else None,
             trust_remote_code=True,
         )
-        merged = PeftModel.from_pretrained(base, adapter_dir).merge_and_unload()
+        merged = PeftModel.from_pretrained(base, final_adapter_dir).merge_and_unload()
         merged.save_pretrained(merged_dir, safe_serialization=True)
         tokenizer.save_pretrained(merged_dir)
         print(f"Saved merged HF model -> {merged_dir}")
         print("\nNext: Convert to Q4_K_M GGUF using llama.cpp:")
         print(f"  python llama.cpp/convert_hf_to_gguf.py {merged_dir} --outfile blendray-sdf-1.5b-f16.gguf --outtype f16")
-        print("  ./llama.cpp/build/bin/llama-quantize blendray-sdf-1.5b-f16.gguf blendray-sdf-1.5b-q4_k_m.gguf q4_k_m")
-        print("Then copy blendray-sdf-1.5b-q4_k_m.gguf into plugins/ai_worker/models/ and BlendRay auto-uses it!")
+        print("  .\\plugins\\ai_worker\\llama_bin\\llama-quantize.exe blendray-sdf-1.5b-f16.gguf plugins\\ai_worker\\models\\blendray-sdf-1.5b-gen1-q4_k_m.gguf q4_k_m")
+        print("Then verify & promote:")
+        print("  python self_learn.py eval --tag gen1 --gguf-path models\\blendray-sdf-1.5b-gen1-q4_k_m.gguf")
+        print("  python self_learn.py promote --candidate-tag gen1 --baseline-tag gen0 --candidate-gguf models\\blendray-sdf-1.5b-gen1-q4_k_m.gguf")
 
     return 0
 
