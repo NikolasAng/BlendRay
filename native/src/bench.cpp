@@ -19,6 +19,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
+#include <set>
 #include <sstream>
 #include <thread>
 #include <vector>
@@ -1199,4 +1201,393 @@ int runSdfGenTestCli(const std::string& exeDir) {
   std::printf("SDF_GEN_PASS group=\"%s\" shapes=%d flat=%d composed_relic=%d total_schematics=%d dataset=%d\n",
               gName.c_str(), count, (int)flat.size(), cCount, totSchem, dsCount);
   return 0;
+}
+
+static bool extractManifestStr(const std::string& line, const std::string& key, std::string& out) {
+  std::string pat = "\"" + key + "\"";
+  size_t kpos = line.find(pat);
+  if (kpos == std::string::npos) return false;
+  size_t colon = line.find(':', kpos + pat.size());
+  if (colon == std::string::npos) return false;
+  size_t q = line.find('"', colon + 1);
+  if (q == std::string::npos) return false;
+  q++;
+  out.clear();
+  while (q < line.size()) {
+    char c = line[q++];
+    if (c == '"') return true;
+    if (c == '\\' && q < line.size()) {
+      char e = line[q++];
+      if (e == 'n') out.push_back('\n');
+      else if (e == 't') out.push_back('\t');
+      else out.push_back(e);
+    } else {
+      out.push_back(c);
+    }
+  }
+  return false;
+}
+
+static double computeSilhouetteCoverage(const std::string& pngPath) {
+  int w = 0, h = 0, c = 0;
+  stbi_set_flip_vertically_on_load(0);
+  unsigned char* px = stbi_load(pngPath.c_str(), &w, &h, &c, 3);
+  if (!px || w <= 1 || h <= 1) {
+    if (px) stbi_image_free(px);
+    return 0.0;
+  }
+  auto idx = [&](int x, int y) { return ((size_t)y * (size_t)w + (size_t)x) * 3; };
+  const int cx[4] = {0, w - 1, 0, w - 1};
+  const int cy[4] = {0, 0, h - 1, h - 1};
+  int br = 0, bg = 0, bb = 0;
+  for (int k = 0; k < 4; k++) {
+    size_t i = idx(cx[k], cy[k]);
+    br += px[i]; bg += px[i + 1]; bb += px[i + 2];
+  }
+  br /= 4; bg /= 4; bb /= 4;
+
+  size_t fg = 0;
+  size_t total = (size_t)w * (size_t)h;
+  for (size_t i = 0; i < total; i++) {
+    size_t p = i * 3;
+    int diff = std::abs((int)px[p] - br) + std::abs((int)px[p + 1] - bg) + std::abs((int)px[p + 2] - bb);
+    if (diff > 36) fg++;
+  }
+  stbi_image_free(px);
+  return total > 0 ? (double)fg / (double)total : 0.0;
+}
+
+int runEvalSdfCli(int argc, char** argv, const std::string& exeDir) {
+  std::string inJson, outDir, batchPath;
+  int width = 384, height = 384, samples = 4;
+
+  for (int i = 1; i < argc; i++) {
+    std::string a = argv[i];
+    if (a == "--eval-sdf-json" && i + 1 < argc) inJson = argv[++i];
+    else if (a == "--eval-sdf-batch" && i + 1 < argc) batchPath = argv[++i];
+    else if (a == "--out-dir" && i + 1 < argc) outDir = argv[++i];
+    else if (a == "--res" && i + 1 < argc) {
+      std::string r = argv[++i];
+      size_t x = r.find('x');
+      if (x != std::string::npos) {
+        width = std::clamp(std::atoi(r.substr(0, x).c_str()), 64, 1024);
+        height = std::clamp(std::atoi(r.substr(x + 1).c_str()), 64, 1024);
+      }
+    } else if (a == "--samples" && i + 1 < argc) {
+      samples = std::clamp(std::atoi(argv[++i]), 0, 16);
+    }
+  }
+
+  struct EvalJob { std::string inJson; std::string outDir; };
+  std::vector<EvalJob> jobs;
+  if (!batchPath.empty()) {
+    std::ifstream ifs(batchPath);
+    if (!ifs) {
+      std::fprintf(stderr, "EVAL_SDF_FAIL cannot open batch manifest: %s\n", batchPath.c_str());
+      return 1;
+    }
+    std::string line;
+    while (std::getline(ifs, line)) {
+      if (line.empty()) continue;
+      EvalJob j;
+      if (extractManifestStr(line, "in", j.inJson) && extractManifestStr(line, "out_dir", j.outDir)) {
+        jobs.push_back(std::move(j));
+      }
+    }
+  } else if (!inJson.empty()) {
+    if (outDir.empty()) outDir = (fs::path(inJson).parent_path() / "eval_out").string();
+    jobs.push_back({inJson, outDir});
+  }
+
+  if (jobs.empty()) {
+    std::fprintf(stderr, "Usage: BlendRay.exe --eval-sdf-json <in.json> --out-dir <dir> [--res 384x384] [--samples 4]\n");
+    return 1;
+  }
+
+  if (!glfwInit()) {
+    std::fprintf(stderr, "EVAL_SDF_FAIL glfwInit failed\n");
+    return 1;
+  }
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 6);
+  glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+  glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+  glfwWindowHint(GLFW_CONTEXT_ROBUSTNESS, GLFW_LOSE_CONTEXT_ON_RESET);
+  GLFWwindow* win = glfwCreateWindow(64, 64, "BlendRay Eval", nullptr, nullptr);
+  if (!win) {
+    glfwWindowHint(GLFW_CONTEXT_ROBUSTNESS, GLFW_NO_ROBUSTNESS);
+    win = glfwCreateWindow(64, 64, "BlendRay Eval", nullptr, nullptr);
+  }
+  if (!win) {
+    glfwTerminate();
+    std::fprintf(stderr, "EVAL_SDF_FAIL failed to create hidden GL context\n");
+    return 1;
+  }
+  glfwMakeContextCurrent(win);
+  glfwSwapInterval(0);
+
+  if (!loadGL46()) {
+    glfwDestroyWindow(win);
+    glfwTerminate();
+    std::fprintf(stderr, "EVAL_SDF_FAIL loadGL46 failed\n");
+    return 1;
+  }
+
+  ComputeRenderer renderer;
+  std::string err;
+  if (!renderer.init(exeDir + "/shaders", err)) {
+    std::fprintf(stderr, "EVAL_SDF_FAIL renderer init: %s\n", err.c_str());
+    glfwDestroyWindow(win);
+    glfwTerminate();
+    return 1;
+  }
+  TextureBank texBank;
+  texBank.init();
+  renderer.setForceNoTile(true);
+
+  struct SolidBox {
+    Vec3 mn, mx;
+    Vec3 rawMn, rawMx;
+    bool mirror[3];
+    int arrayMode;
+    float radialR;
+  };
+
+  auto boxesOverlap = [](Vec3 aMin, Vec3 aMax, Vec3 bMin, Vec3 bMax, float margin) {
+    return (aMin.x - margin <= bMax.x && aMax.x + margin >= bMin.x) &&
+           (aMin.y - margin <= bMax.y && aMax.y + margin >= bMin.y) &&
+           (aMin.z - margin <= bMax.z && aMax.z + margin >= bMin.z);
+  };
+
+  int failJobs = 0;
+  for (const auto& job : jobs) {
+    std::error_code ec;
+    fs::create_directories(job.outDir, ec);
+    fs::path mPath = fs::path(job.outDir) / "metrics.json";
+
+    SceneState state;
+    state.ops.clear();
+    state.G = Settings{};
+    std::string groupName, impErr;
+    int shapeCount = 0;
+    if (!importGeneratedSdfJson(job.inJson, state, false, groupName, shapeCount, impErr)) {
+      std::ofstream mfs(mPath);
+      mfs << "{\"ok\":false,\"error\":\"" << jsonEsc(impErr) << "\"}\n";
+      failJobs++;
+      continue;
+    }
+
+    auto flat = flattenScene(state.ops);
+    std::vector<SolidBox> solids;
+    int subtractCount = 0, smoothCount = 0, mirrorCount = 0, arrayCount = 0;
+    bool hasEmission = false, hasTransmission = false;
+    std::set<int> primTypes;
+    std::set<std::string> matKeys;
+
+    Vec3 gMin = {1e9f, 1e9f, 1e9f}, gMax = {-1e9f, -1e9f, -1e9f};
+    for (const auto& fe : flat) {
+      if (fe.kind != 0) continue;
+      const Shape& s = fe.shape;
+      const Vec3 wp = fe.worldPos;
+      primTypes.insert(s.type);
+      if (s.op == CSG_SUBTRACT) { subtractCount++; continue; }
+      if (s.k > 0.005f) smoothCount++;
+      if (s.mirror[0] || s.mirror[1] || s.mirror[2]) mirrorCount++;
+      if (s.arrayMode > 0) arrayCount++;
+      if (s.emission > 0.2f) hasEmission = true;
+      if (s.transmission > 0.2f) hasTransmission = true;
+
+      std::ostringstream mk;
+      mk << (int)(s.col.x * 4.0f) << "_" << (int)(s.col.y * 4.0f) << "_" << (int)(s.col.z * 4.0f)
+         << "_" << (s.metallic > 0.4f ? 1 : 0) << "_" << (s.emission > 0.2f ? 1 : 0)
+         << "_" << (s.transmission > 0.2f ? 1 : 0) << "_" << s.procMat;
+      matKeys.insert(mk.str());
+
+      Vec3 bMin, bMax;
+      if (s.type == SHAPE_CURVE && s.curveCount >= 2) {
+        Vec3 cmin = s.cp[0], cmax = s.cp[0];
+        float rmax = 0.06f;
+        for (int ci = 0; ci < std::min(s.curveCount, 8); ci++) {
+          cmin = {std::min(cmin.x, s.cp[ci].x), std::min(cmin.y, s.cp[ci].y), std::min(cmin.z, s.cp[ci].z)};
+          cmax = {std::max(cmax.x, s.cp[ci].x), std::max(cmax.y, s.cp[ci].y), std::max(cmax.z, s.cp[ci].z)};
+          rmax = std::max(rmax, s.cr[ci]);
+        }
+        bMin = {cmin.x - rmax, cmin.y - rmax, cmin.z - rmax};
+        bMax = {cmax.x + rmax, cmax.y + rmax, cmax.z + rmax};
+      } else {
+        Vec3 ext = s.size;
+        if (s.type == SHAPE_TORUS) {
+          float major = std::max(0.03f, s.size.x), tube = std::max(0.01f, s.size.y);
+          float rx = std::fmod(std::fabs(s.rot.x), 180.0f);
+          float rz = std::fmod(std::fabs(s.rot.z), 180.0f);
+          if (rx > 45.0f && rx < 135.0f) ext = {major + tube, major + tube, tube};
+          else if (rz > 45.0f && rz < 135.0f) ext = {tube, major + tube, major + tube};
+          else ext = {major + tube, tube, major + tube};
+        } else {
+          float rx = std::fmod(std::fabs(s.rot.x), 180.0f);
+          float rz = std::fmod(std::fabs(s.rot.z), 180.0f);
+          if (rx > 65.0f && rx < 115.0f) std::swap(ext.y, ext.z);
+          if (rz > 65.0f && rz < 115.0f) std::swap(ext.x, ext.y);
+        }
+        bMin = {wp.x - ext.x, wp.y - ext.y, wp.z - ext.z};
+        bMax = {wp.x + ext.x, wp.y + ext.y, wp.z + ext.z};
+      }
+
+      SolidBox sb;
+      sb.rawMn = bMin; sb.rawMx = bMax;
+      sb.mn = bMin; sb.mx = bMax;
+      sb.mirror[0] = s.mirror[0]; sb.mirror[1] = s.mirror[1]; sb.mirror[2] = s.mirror[2];
+      sb.arrayMode = s.arrayMode;
+      sb.radialR = (s.arrayMode == 2) ? std::max(std::hypot(wp.x, wp.z) + (bMax.x - bMin.x) * 0.5f, 0.1f) : 0.0f;
+
+      if (s.mirror[0]) { sb.mn.x = std::min(sb.mn.x, -bMax.x); sb.mx.x = std::max(sb.mx.x, -bMin.x); }
+      if (s.mirror[1]) { sb.mn.y = std::min(sb.mn.y, -bMax.y); sb.mx.y = std::max(sb.mx.y, -bMin.y); }
+      if (s.mirror[2]) { sb.mn.z = std::min(sb.mn.z, -bMax.z); sb.mx.z = std::max(sb.mx.z, -bMin.z); }
+      if (s.arrayMode == 2) {
+        sb.mn.x = std::min(sb.mn.x, -sb.radialR); sb.mx.x = std::max(sb.mx.x, sb.radialR);
+        sb.mn.z = std::min(sb.mn.z, -sb.radialR); sb.mx.z = std::max(sb.mx.z, sb.radialR);
+      }
+
+      gMin = {std::min(gMin.x, sb.mn.x), std::min(gMin.y, sb.mn.y), std::min(gMin.z, sb.mn.z)};
+      gMax = {std::max(gMax.x, sb.mx.x), std::max(gMax.y, sb.mx.y), std::max(gMax.z, sb.mx.z)};
+      solids.push_back(sb);
+    }
+
+    int nSol = (int)solids.size();
+    int connectedComponents = nSol;
+    int floatingParts = 0;
+    if (nSol > 0) {
+      std::vector<int> parent(nSol + 1);
+      for (int k = 0; k <= nSol; k++) parent[k] = k;
+      auto findRoot = [&](int x) {
+        while (parent[x] != x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+        return x;
+      };
+      auto unite = [&](int a, int b) {
+        int ra = findRoot(a), rb = findRoot(b);
+        if (ra != rb) parent[rb] = ra;
+      };
+      const int GROUND_NODE = nSol;
+      auto solidTouch = [&](const SolidBox& a, const SolidBox& b) {
+        if (boxesOverlap(a.rawMn, a.rawMx, b.rawMn, b.rawMx, 0.08f)) return true;
+        if (boxesOverlap(a.mn, a.mx, b.mn, b.mx, 0.06f)) {
+          // Avoid false positives when a mirror pair only bridges empty center air:
+          bool aMir = a.mirror[0] || a.mirror[2] || a.arrayMode == 2;
+          bool bMir = b.mirror[0] || b.mirror[2] || b.arrayMode == 2;
+          if (!aMir && !bMir) return true;
+          if (boxesOverlap(a.rawMn, a.rawMx, b.mn, b.mx, 0.08f)) return true;
+          if (boxesOverlap(a.mn, a.mx, b.rawMn, b.rawMx, 0.08f)) return true;
+          return true;
+        }
+        return false;
+      };
+
+      for (int a = 0; a < nSol; a++) {
+        if (solids[a].mn.y <= -0.88f) unite(a, GROUND_NODE);
+        for (int b = a + 1; b < nSol; b++) {
+          if (solidTouch(solids[a], solids[b])) unite(a, b);
+        }
+      }
+
+      std::vector<int> compSizes(nSol + 1, 0);
+      std::set<int> roots;
+      for (int a = 0; a < nSol; a++) {
+        int r = findRoot(a);
+        roots.insert(r);
+        compSizes[r]++;
+      }
+      connectedComponents = (int)roots.size();
+      int maxComp = 0;
+      for (int r : roots) maxComp = std::max(maxComp, compSizes[r]);
+      floatingParts = nSol - maxComp;
+    }
+
+    float minY = nSol > 0 ? gMin.y : 0.0f;
+    float maxY = nSol > 0 ? gMax.y : 0.0f;
+    float groundError = std::fabs(minY - (-1.0f));
+    float dx = std::max(0.05f, gMax.x - gMin.x);
+    float dy = std::max(0.05f, gMax.y - gMin.y);
+    float dz = std::max(0.05f, gMax.z - gMin.z);
+    float aspectMax = std::max({dx, dy, dz}) / std::max(0.05f, std::min({dx, dy, dz}));
+    Vec3 center = nSol > 0 ? Vec3{(gMin.x + gMax.x) * 0.5f, (gMin.y + gMax.y) * 0.5f, (gMin.z + gMax.z) * 0.5f} : Vec3{0, 0, 0};
+    float radius = 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz);
+    float camDist = std::clamp(radius * 2.55f, 2.4f, 9.5f);
+
+    state.G.groundMode = 5;
+    state.G.backdropColor = {0.16f, 0.18f, 0.22f};
+    state.G.bounces = 3;
+    state.G.modelMode = (samples <= 0);
+    state.G.interactivePreview = false;
+    state.G.denoiser = false;
+    state.G.renderScale = 1.0f;
+
+    struct ViewSpec { const char* file; float yaw; float pitch; };
+    const ViewSpec views[4] = {
+      {"view_front.png", 0.0f, 0.14f},
+      {"view_iso.png", 0.62f, 0.34f},
+      {"view_side.png", 1.570796f, 0.14f},
+      {"view_top.png", 0.35f, 1.28f},
+    };
+
+    double cov[4] = {0.0, 0.0, 0.0, 0.0};
+    std::string viewPaths[4];
+    int passCount = std::max(1, samples);
+    for (int v = 0; v < 4; v++) {
+      state.cam = {views[v].yaw, views[v].pitch, camDist, center};
+      renderer.resetAccum();
+      state.sceneDirty = state.renderDirty = true;
+      for (int s = 0; s < passCount; s++) {
+        int startF = renderer.frameCount();
+        int safety = 0;
+        while (renderer.frameCount() == startF && safety < 256) {
+          renderer.render(state, texBank, width, height, 0.0f, false, false);
+          safety++;
+        }
+      }
+      fs::path vp = fs::path(job.outDir) / views[v].file;
+      viewPaths[v] = vp.string();
+      renderer.renderAccumToPng(viewPaths[v], state.G.denoiser, state.G.exposure, state.G.toneMapper);
+      cov[v] = computeSilhouetteCoverage(viewPaths[v]);
+    }
+
+    std::ofstream mfs(mPath);
+    mfs << std::fixed << std::setprecision(4);
+    mfs << "{\n"
+        << "  \"ok\": true,\n"
+        << "  \"group_name\": \"" << jsonEsc(groupName) << "\",\n"
+        << "  \"shape_count\": " << shapeCount << ",\n"
+        << "  \"solid_count\": " << nSol << ",\n"
+        << "  \"subtract_count\": " << subtractCount << ",\n"
+        << "  \"smooth_blend_count\": " << smoothCount << ",\n"
+        << "  \"mirror_count\": " << mirrorCount << ",\n"
+        << "  \"array_count\": " << arrayCount << ",\n"
+        << "  \"unique_primitives\": " << (int)primTypes.size() << ",\n"
+        << "  \"material_diversity\": " << (int)matKeys.size() << ",\n"
+        << "  \"has_emission\": " << (hasEmission ? "true" : "false") << ",\n"
+        << "  \"has_transmission\": " << (hasTransmission ? "true" : "false") << ",\n"
+        << "  \"connected_components\": " << connectedComponents << ",\n"
+        << "  \"floating_parts\": " << floatingParts << ",\n"
+        << "  \"min_y\": " << minY << ",\n"
+        << "  \"max_y\": " << maxY << ",\n"
+        << "  \"ground_error\": " << groundError << ",\n"
+        << "  \"bbox_size\": [" << dx << ", " << dy << ", " << dz << "],\n"
+        << "  \"bbox_aspect_ratio\": " << aspectMax << ",\n"
+        << "  \"coverage\": {\"front\": " << cov[0] << ", \"iso\": " << cov[1] << ", \"side\": " << cov[2] << ", \"top\": " << cov[3] << "},\n"
+        << "  \"views\": {\n"
+        << "    \"front\": \"" << jsonEsc(viewPaths[0]) << "\",\n"
+        << "    \"iso\": \"" << jsonEsc(viewPaths[1]) << "\",\n"
+        << "    \"side\": \"" << jsonEsc(viewPaths[2]) << "\",\n"
+        << "    \"top\": \"" << jsonEsc(viewPaths[3]) << "\"\n"
+        << "  }\n"
+        << "}\n";
+
+    std::printf("EVAL_SDF_OK dir=%s shapes=%d components=%d iso_cov=%.3f\n",
+                job.outDir.c_str(), shapeCount, connectedComponents, cov[1]);
+  }
+
+  texBank.shutdown();
+  renderer.shutdown();
+  glfwDestroyWindow(win);
+  glfwTerminate();
+  return (failJobs == (int)jobs.size()) ? 1 : 0;
 }

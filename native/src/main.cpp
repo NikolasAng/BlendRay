@@ -55,6 +55,9 @@ int main(int argc, char** argv) {
     if (std::strcmp(argv[i], "--test-sdf-gen") == 0) {
       return runSdfGenTestCli(getExeDir());
     }
+    if (std::strcmp(argv[i], "--eval-sdf-json") == 0 || std::strcmp(argv[i], "--eval-sdf-batch") == 0) {
+      return runEvalSdfCli(argc, argv, getExeDir());
+    }
     if (std::strcmp(argv[i], "--export-schematics-dataset") == 0 && i + 1 < argc) {
       int cnt = 0;
       std::string err;

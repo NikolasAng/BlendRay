@@ -29,3 +29,8 @@ int runMeshImportTestCli(const std::string& exeDir);
 
 // CLI unit test verifying AI SDF schematic validator, JSON-to-SceneState spawning, and Ollama offline probe handling.
 int runSdfGenTestCli(const std::string& exeDir);
+
+// Headless multi-view GPU render + geometric verifier for AI SDF candidates:
+//   BlendRay.exe --eval-sdf-json <in.json> --out-dir <dir> [--res 384x384] [--samples 4]
+//   BlendRay.exe --eval-sdf-batch <manifest.jsonl> [--res 384x384] [--samples 4]
+int runEvalSdfCli(int argc, char** argv, const std::string& exeDir);
