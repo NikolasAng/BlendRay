@@ -26,3 +26,6 @@ int runGroupGizmoTestCli();
 
 // CLI unit test verifying external mesh loading (.obj/.glb), normalization, .blendray persistence, and missing-asset handling.
 int runMeshImportTestCli(const std::string& exeDir);
+
+// CLI unit test verifying AI SDF schematic validator, JSON-to-SceneState spawning, and Ollama offline probe handling.
+int runSdfGenTestCli(const std::string& exeDir);

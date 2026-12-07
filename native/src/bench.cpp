@@ -4,6 +4,7 @@
 #include "schematics.h"
 #include "project.h"
 #include "mesh_asset.h"
+#include "sdf_ai_runner.h"
 #include "exporter.h"
 #include "ui.h"
 #include "imgui.h"
@@ -1012,5 +1013,118 @@ int runMeshImportTestCli(const std::string& exeDir) {
 
   cleanupAll();
   std::printf("MESH_IMPORT_PASS obj_verts=%d glb_verts=%d\n", (int)(objMesh.positions.size() / 3), (int)(glbMesh.positions.size() / 3));
+  return 0;
+}
+
+int runSdfGenTestCli(const std::string& exeDir) {
+  fs::path tmpDir = fs::path(exeDir.empty() ? "." : exeDir) / "_sdf_gen_test_tmp";
+  std::error_code ec;
+  fs::remove_all(tmpDir, ec);
+  fs::create_directories(tmpDir, ec);
+  auto cleanup = [&]() {
+    std::error_code cec;
+    fs::remove_all(tmpDir, cec);
+  };
+
+  SdfAiRunner runner;
+  runner.detectEnvironment(exeDir, "http://127.0.0.1:1");
+  const SdfOllamaEnv& env = runner.env();
+  if (!env.scriptFound || !env.pythonFound) {
+    std::fprintf(stderr, "SDF_GEN_FAIL script or python not found (%s)\n", env.statusNote.c_str());
+    cleanup();
+    return 1;
+  }
+  if (env.ollamaOnline) {
+    std::fprintf(stderr, "SDF_GEN_FAIL probe to closed port 1 should report offline\n");
+    cleanup();
+    return 1;
+  }
+
+  // 1) Write messy fenced raw LLM output with out-of-range values, hex+RGB colors, CSG subtract, procMat, and curve
+  fs::path rawPath = tmpDir / "raw_llm.txt";
+  fs::path cleanPath = tmpDir / "clean.json";
+  {
+    std::ofstream f(rawPath);
+    if (!f) { std::fprintf(stderr, "SDF_GEN_FAIL cannot write raw_llm.txt\n"); cleanup(); return 1; }
+    f << "Here is the model:\n```json\n"
+      << "{\n"
+      << "  \"group_name\": \"Test Relic\",\n"
+      << "  \"shapes\": [\n"
+      << "    {\"name\": \"Body\", \"type\": \"cylinder\", \"pos\": [0, -0.5, 0], \"size\": [0.4, 0.5, 9.9], \"col\": \"#d4a63a\", \"metallic\": 5.0, \"procMat\": \"metal\", \"rnd\": 0.9},\n"
+      << "    {\"name\": \"Cut\", \"type\": \"box\", \"op\": \"subtract\", \"pos\": [0, 0.1, 0], \"size\": [0.2, 0.2, 0.2], \"col\": [255, 128, 0]},\n"
+      << "    {\"name\": \"Orb\", \"type\": \"sphere\", \"pos\": [0, 0.4, 0], \"size\": [0.2, 0.2, 0.2], \"emission\": 3.0, \"emissiveCol\": \"#a65cff\", \"transmission\": 0.8},\n"
+      << "    {\"name\": \"Tendril\", \"type\": \"curve\", \"cp\": [[-0.5,0,0],[0,0.4,0.2],[0.5,0,0]], \"cr\": [0.08, 0.12, 0.06]}\n"
+      << "  ]\n"
+      << "}\n```\n";
+  }
+
+  std::string cmd = "\"" + env.pythonExePath + "\" \"" + env.scriptPath + "\" --validate-in \"" +
+                    rawPath.string() + "\" --out \"" + cleanPath.string() + "\"";
+  STARTUPINFOA si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  std::string mutCmd = cmd;
+  DWORD exitCode = 1;
+  if (CreateProcessA(nullptr, mutCmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+    WaitForSingleObject(pi.hProcess, 15000);
+    GetExitCodeProcess(pi.hProcess, &exitCode);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+  }
+  if (exitCode != 0 || !fs::exists(cleanPath)) {
+    std::fprintf(stderr, "SDF_GEN_FAIL sdf_generator.py --validate-in exited %lu\n", (unsigned long)exitCode);
+    cleanup();
+    return 1;
+  }
+
+  // 2) Import clean JSON into SceneState and verify clamped fields + flattenScene()
+  SceneState st;
+  st.ops.clear();
+  st.selId = -1;
+  std::string gName, err;
+  int count = 0;
+  if (!importGeneratedSdfJson(cleanPath.string(), st, false, gName, count, err)) {
+    std::fprintf(stderr, "SDF_GEN_FAIL importGeneratedSdfJson failed: %s\n", err.c_str());
+    cleanup();
+    return 1;
+  }
+  if (gName != "Test Relic" || count != 4 || st.ops.size() != 5 || st.ops[0].type != SHAPE_GROUP) {
+    std::fprintf(stderr, "SDF_GEN_FAIL unexpected scene layout count=%d ops=%d\n", count, (int)st.ops.size());
+    cleanup();
+    return 1;
+  }
+  if (st.ops[1].metallic > 1.0f || st.ops[1].rnd > 0.5f || st.ops[1].procMat != 4 ||
+      st.ops[2].op != CSG_SUBTRACT || st.ops[4].type != SHAPE_CURVE || st.ops[4].curveCount != 3) {
+    std::fprintf(stderr, "SDF_GEN_FAIL field clamping/mapping check failed\n");
+    cleanup();
+    return 1;
+  }
+  auto flat = flattenScene(st.ops);
+  if (flat.size() != 6) { // begin_group + 4 children + end_group
+    std::fprintf(stderr, "SDF_GEN_FAIL flattenScene expected 6 entries, got %d\n", (int)flat.size());
+    cleanup();
+    return 1;
+  }
+
+  // 3) Export selected group -> re-import with replaceSelectedGroup=true and verify zero orphan leak
+  fs::path refinedOut = tmpDir / "refined.json";
+  if (!exportSelectedGroupToSdfJson(st, refinedOut.string(), err)) {
+    std::fprintf(stderr, "SDF_GEN_FAIL exportSelectedGroupToSdfJson failed: %s\n", err.c_str());
+    cleanup();
+    return 1;
+  }
+  if (!importGeneratedSdfJson(refinedOut.string(), st, true, gName, count, err)) {
+    std::fprintf(stderr, "SDF_GEN_FAIL replace import failed: %s\n", err.c_str());
+    cleanup();
+    return 1;
+  }
+  if (st.ops.size() != 5 || count != 4) {
+    std::fprintf(stderr, "SDF_GEN_FAIL replaceSelectedGroup left wrong ops size=%d\n", (int)st.ops.size());
+    cleanup();
+    return 1;
+  }
+
+  cleanup();
+  std::printf("SDF_GEN_PASS group=\"%s\" shapes=%d flat=%d\n", gName.c_str(), count, (int)flat.size());
   return 0;
 }

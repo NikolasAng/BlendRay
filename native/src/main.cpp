@@ -49,6 +49,9 @@ int main(int argc, char** argv) {
     if (std::strcmp(argv[i], "--test-mesh-import") == 0) {
       return runMeshImportTestCli(getExeDir());
     }
+    if (std::strcmp(argv[i], "--test-sdf-gen") == 0) {
+      return runSdfGenTestCli(getExeDir());
+    }
   }
 
   if (!glfwInit()) {
@@ -155,6 +158,11 @@ int main(int argc, char** argv) {
     }
     bool preferCuda = env.depsReady ? env.cudaAvailable : hasNvidiaGpu;
     ui.aiDeviceIdx = preferCuda ? 0 : 1;
+  }
+  ui.sdfAi.detectEnvironment(ui.exeDir, ui.sdfOllamaUrl);
+  if (!ui.sdfAi.env().models.empty()) {
+    ui.sdfModelIdx = 0;
+    std::snprintf(ui.sdfModel, sizeof(ui.sdfModel), "%s", ui.sdfAi.env().models[0].c_str());
   }
   ui.recentCfgPath = ui.exeDir + "/recent_files.txt";
   ui.autosavePath = ui.exeDir + "/autosave_recovery.blendray";
@@ -344,6 +352,7 @@ int main(int argc, char** argv) {
 
   // Clean exit removes crash-recovery file
   ui.aiWorker.shutdown();
+  ui.sdfAi.shutdown();
   for (auto& m : state.importedMeshes) renderer.releaseMeshGpu(m);
   DeleteFileA(ui.autosavePath.c_str());
   texBank.shutdown();

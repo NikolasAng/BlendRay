@@ -3,6 +3,7 @@
 #include "renderer.h"
 #include "textures.h"
 #include "ai_worker_runner.h"
+#include "sdf_ai_runner.h"
 #include "imgui.h"
 #include <vector>
 
@@ -90,6 +91,14 @@ struct UiContext {
   float aiSmoothStrength = 0.65f;
   bool aiBakeTex = false;
   char aiApiKey[256] = {};
+  SdfAiRunner sdfAi;
+  char sdfOllamaUrl[128] = "http://127.0.0.1:11434";
+  char sdfModel[128] = "qwen2.5:7b";
+  int sdfModelIdx = 0;
+  char sdfPrompt[1024] = {};
+  char sdfRefImg[512] = {};
+  bool sdfRefineSel = false;
+  bool sdfPendingReplace = false;
 };
 
 void applyRayFieldTheme(bool dark);
