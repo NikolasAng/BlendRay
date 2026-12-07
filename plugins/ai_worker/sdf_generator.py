@@ -35,6 +35,10 @@ PRIMITIVES = {
     "pyramid": "pyramid",
     "trapezoid": "trapezoid",
     "curve": "curve",
+    "polygon": "polygon",
+    "polyline": "polygon",
+    "helix": "helix",
+    "sweep": "sweep",
 }
 
 CSG_OPS = {
@@ -314,23 +318,34 @@ def validate_and_normalize_schematic(raw_text: str) -> dict:
             "sheen": round(clamp_f(item.get("sheen", 0.0), 0.0, 1.0, 0.0), 4),
         }
 
-        if s_type == "curve":
+        if s_type in ("curve", "polygon", "sweep"):
             raw_cp = item.get("cp")
             raw_cr = item.get("cr")
             pts = []
             rads = []
+            min_r = 0.0 if s_type == "polygon" else 0.02
             if isinstance(raw_cp, list) and len(raw_cp) >= 3:
                 for p_i, pt in enumerate(raw_cp[:8]):
                     pts.append(parse_vec3(pt, -4.0, 4.0, [0.0, 0.0, 0.0]))
                     r_val = raw_cr[p_i] if (isinstance(raw_cr, list) and p_i < len(raw_cr)) else 0.09
-                    rads.append(round(clamp_f(r_val, 0.02, 0.8, 0.09), 4))
+                    rads.append(round(clamp_f(r_val, min_r, 0.8, 0.09), 4))
             while len(pts) < 3:
                 pts.append([round((len(pts) - 1) * 0.4, 4), 0.0, 0.0])
                 rads.append(0.09)
             entry["curveCount"] = len(pts)
-            entry["curve2D"] = bool(item.get("curve2D", False))
+            entry["curve2D"] = bool(item.get("curve2D", s_type == "polygon"))
+            if s_type == "polygon":
+                entry["polyOpen"] = bool(item.get("polyOpen", False))
+            if s_type == "sweep":
+                entry["sweepProfile"] = int(max(0, min(5, int(item.get("sweepProfile", 1)))))
             entry["cp"] = pts
             entry["cr"] = rads
+
+        trim_ax = int(max(0, min(6, int(item.get("trimAxis", 0)))))
+        if trim_ax > 0:
+            entry["trimAxis"] = trim_ax
+            entry["trimOffset"] = round(clamp_f(item.get("trimOffset", 0.0), -3.0, 3.0, 0.0), 4)
+            entry["trimSmooth"] = round(clamp_f(item.get("trimSmooth", 0.0), 0.0, 0.4, 0.0), 4)
 
         clean_shapes.append(entry)
 

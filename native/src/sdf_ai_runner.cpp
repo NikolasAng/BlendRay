@@ -255,6 +255,9 @@ int parseShapeTypeName(const std::string& raw) {
   if (s == "pyramid") return SHAPE_PYRAMID;
   if (s == "curve") return SHAPE_CURVE;
   if (s == "trapezoid") return SHAPE_TRAPEZOID;
+  if (s == "polygon" || s == "polyline") return SHAPE_POLYGON;
+  if (s == "helix") return SHAPE_HELIX;
+  if (s == "sweep") return SHAPE_SWEEP;
   return SHAPE_SPHERE;
 }
 
@@ -271,6 +274,9 @@ const char* shapeTypeToName(int t) {
     case SHAPE_PYRAMID: return "pyramid";
     case SHAPE_CURVE: return "curve";
     case SHAPE_TRAPEZOID: return "trapezoid";
+    case SHAPE_POLYGON: return "polygon";
+    case SHAPE_HELIX: return "helix";
+    case SHAPE_SWEEP: return "sweep";
     default: return "sphere";
   }
 }
@@ -806,21 +812,27 @@ bool importGeneratedSdfJsonString(const std::string& txt,
     if (auto* v = sj.get("edgeWear")) s.edgeWear = clampf(v->asFloat(0.0f), 0.0f, 1.0f);
     if (auto* v = sj.get("sheen")) s.sheen = clampf(v->asFloat(0.0f), 0.0f, 1.0f);
 
-    if (type == SHAPE_CURVE) {
+    if (type == SHAPE_CURVE || type == SHAPE_POLYGON || type == SHAPE_SWEEP) {
       if (auto* cpJ = sj.get("cp"); cpJ && cpJ->isArr() && cpJ->arr.size() >= 3) {
         int n = std::clamp((int)cpJ->arr.size(), 3, 8);
         s.curveCount = n;
         const SJson* crJ = sj.get("cr");
+        float minR = (type == SHAPE_POLYGON) ? 0.0f : 0.02f;
         for (int p_i = 0; p_i < n; p_i++) {
           Vec3 pt = cpJ->arr[p_i].asVec3(s.cp[p_i]);
           s.cp[p_i] = {clampf(pt.x, -4.0f, 4.0f), clampf(pt.y, -4.0f, 4.0f), clampf(pt.z, -4.0f, 4.0f)};
           if (crJ && crJ->isArr() && p_i < (int)crJ->arr.size()) {
-            s.cr[p_i] = clampf(crJ->arr[p_i].asFloat(0.09f), 0.02f, 0.8f);
+            s.cr[p_i] = clampf(crJ->arr[p_i].asFloat(0.09f), minR, 0.8f);
           }
         }
       }
       if (auto* v = sj.get("curve2D")) s.curve2D = v->asBool(false);
+      if (auto* v = sj.get("polyOpen")) s.polyOpen = v->asBool(false);
+      if (auto* v = sj.get("sweepProfile")) s.sweepProfile = std::clamp((int)std::round(v->asFloat(1.0f)), 0, 5);
     }
+    if (auto* v = sj.get("trimAxis")) s.trimAxis = std::clamp((int)std::round(v->asFloat(0.0f)), 0, 6);
+    if (auto* v = sj.get("trimOffset")) s.trimOffset = clampf(v->asFloat(0.0f), -3.0f, 3.0f);
+    if (auto* v = sj.get("trimSmooth")) s.trimSmooth = clampf(v->asFloat(0.0f), 0.0f, 0.4f);
 
     newChildren.push_back(std::move(s));
   }

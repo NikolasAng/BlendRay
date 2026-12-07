@@ -94,6 +94,11 @@ def S(
     cp=None,
     cr=None,
     curve2D=False,
+    polyOpen=False,
+    sweepProfile=1,
+    trimAxis=0,
+    trimOffset=0.0,
+    trimSmooth=0.0,
 ) -> dict:
     d = {
         "name": name,
@@ -161,6 +166,15 @@ def S(
             d["cr"] = cr
         if curve2D:
             d["curve2D"] = True
+    if polyOpen:
+        d["polyOpen"] = True
+    if typ == "sweep":
+        d["sweepProfile"] = sweepProfile
+    if trimAxis:
+        d["trimAxis"] = trimAxis
+        d["trimOffset"] = trimOffset
+        if trimSmooth:
+            d["trimSmooth"] = trimSmooth
     return d
 
 
@@ -211,11 +225,20 @@ def compact_shape(entry: dict) -> dict:
         out["procMat"] = entry["procMat"]
     if entry.get("procScale", 1.0) != 1.0:
         out["procScale"] = entry["procScale"]
-    if entry["type"] == "curve":
+    if entry["type"] in ("curve", "polygon", "sweep"):
         out["curveCount"] = entry["curveCount"]
         out["curve2D"] = entry["curve2D"]
+        if entry.get("polyOpen"):
+            out["polyOpen"] = True
+        if entry["type"] == "sweep":
+            out["sweepProfile"] = entry.get("sweepProfile", 1)
         out["cp"] = entry["cp"]
         out["cr"] = entry["cr"]
+    if entry.get("trimAxis", 0) > 0:
+        out["trimAxis"] = entry["trimAxis"]
+        out["trimOffset"] = entry.get("trimOffset", 0.0)
+        if entry.get("trimSmooth", 0.0) > 0.0:
+            out["trimSmooth"] = entry["trimSmooth"]
     return out
 
 
@@ -1920,6 +1943,259 @@ HAND_SPECS = [
 SPECS.extend(HAND_SPECS)
 
 
+# ---------------------------------------------------------------------------
+# Articulated Human Body Schematics Builder (15 Poses & Styles -> Characters)
+# Uses High-Quality Ellipsoids, SDF Trim flat soles/bust cuts, Variable-Fillet
+# Polygons, Sweep SDF scarves/belts/capes, Helix SDF coils, and 3D kinematics.
+# ---------------------------------------------------------------------------
+def build_human_body(p):
+    """Build an anatomically proportioned multi-stroke SDF human body."""
+    style = p.get("style", "male")      # male, female, bust, mannequin, statue, cyber, knight, anime, chibi, ecorche
+    pose = p.get("pose", "a_pose")      # a_pose, t_pose, heroic, run, kick, lotus, bust
+    col = p.get("c1", "#e5b496")
+    acc = p.get("c2", "#3a4252")
+    glow = p.get("glow", "#42d8ff")
+    rough = p.get("rough", 0.42)
+    met = p.get("met", 0.0)
+    sss = p.get("sss", 0.38 if style in ("male", "female", "anime", "chibi", "ecorche") else 0.0)
+    coat = p.get("coat", 0.10 if style in ("male", "female", "statue") else 0.0)
+    pmat = p.get("procMat", "none")
+    wear = p.get("wear", 0.0)
+    bk = 0.055 if style not in ("mannequin", "cyber", "knight") else 0.018
+
+    kw = dict(roughness=rough, metallic=met, sss=sss, clearcoat=coat, procMat=pmat, edgeWear=wear)
+    acc_kw = dict(roughness=max(0.18, rough - 0.1), metallic=0.82 if style in ("cyber", "knight") else 0.15,
+                  procMat=pmat if style in ("mannequin", "statue") else "none", edgeWear=wear)
+
+    shapes = []
+
+    # ---- Special Case: Classical Marble Bust (showcases HQ Ellipsoids + SDF Trim!) ----
+    if pose == "bust":
+        # Sculpted head + jawline + brow + nose + neck + trapezius + trimmed chest on plinth
+        shapes.append(S("Cranium", "ellipsoid", [0.0, 0.44, -0.02], [0.22, 0.27, 0.25], col, k=0.05, **kw))
+        shapes.append(S("Jawline", "ellipsoid", [0.0, 0.26, 0.05], [0.165, 0.15, 0.19], col, rot=[10, 0, 0], k=0.06, **kw))
+        shapes.append(S("Brow Ridge", "ellipsoid", [0.0, 0.46, 0.19], [0.155, 0.045, 0.065], col, k=0.03, **kw))
+        shapes.append(S("Nose Bridge", "capsule", [0.0, 0.37, 0.24], [0.026, 0.055, 0.026], col, rot=[-16, 0, 0], k=0.025, **kw))
+        shapes.append(S("Ears", "ellipsoid", [0.22, 0.38, -0.02], [0.032, 0.075, 0.055], col, mirror=[True, False, False], k=0.025, **kw))
+        shapes.append(S("Hair Crown", "ellipsoid", [0.0, 0.54, -0.04], [0.24, 0.21, 0.26], col, k=0.04, **kw))
+        shapes.append(S("Neck Column", "cylinder", [0.0, 0.06, -0.02], [0.105, 0.17, 0.105], col, k=0.06, **kw))
+        shapes.append(S("Trapezius Slope", "ellipsoid", [0.0, -0.08, -0.03], [0.34, 0.13, 0.17], col, k=0.07, **kw))
+        # Torso cleanly sliced flat at bottom using SDF Trim (-Y Cut)
+        shapes.append(S("Chest Torso", "ellipsoid", [0.0, -0.26, 0.0], [0.46, 0.34, 0.23], col, k=0.06,
+                        trimAxis=4, trimOffset=0.22, trimSmooth=0.025, **kw))
+        shapes.append(S("Pectorals", "ellipsoid", [0.15, -0.22, 0.13], [0.15, 0.11, 0.09], col,
+                        mirror=[True, False, False], k=0.06, **kw))
+        shapes.append(S("Shoulders", "ellipsoid", [0.42, -0.24, -0.01], [0.14, 0.16, 0.14], col,
+                        mirror=[True, False, False], k=0.06, trimAxis=4, trimOffset=0.20, trimSmooth=0.02, **kw))
+        # Pedestal column & plinth
+        shapes.append(S("Pedestal Stem", "cylinder", [0.0, -0.66, 0.0], [0.14, 0.20, 0.14], acc, taper=0.22, k=0.02, **acc_kw))
+        shapes.append(S("Pedestal Ring", "torus", [0.0, -0.52, 0.0], [0.15, 0.028, 0.028], acc, **acc_kw))
+        shapes.append(S("Plinth Base", "box", [0.0, -0.90, 0.0], [0.34, 0.08, 0.30], acc, rnd=0.02, **acc_kw))
+        return shapes
+
+    # ---- Proportions by body archetype ----
+    is_fem = (style == "female")
+    is_chibi = (style == "chibi")
+    is_anime = (style == "anime")
+    is_heroic = (style in ("knight", "ecorche") or pose == "heroic")
+
+    sh_w = 0.235 if is_fem else (0.175 if is_chibi else (0.295 if is_heroic else 0.265))
+    chest_rx = 0.175 if is_fem else (0.145 if is_chibi else (0.225 if is_heroic else 0.205))
+    waist_rx = 0.125 if is_fem else (0.135 if is_chibi else 0.155)
+    hip_rx = 0.195 if is_fem else (0.150 if is_chibi else 0.175)
+    head_sc = 1.68 if is_chibi else (1.12 if is_anime else 1.0)
+    limb_sc = 0.88 if is_fem else (0.85 if is_anime else (1.12 if is_heroic else 1.0))
+
+    # Vertical landmarks (feet grounded at y = -0.98)
+    if is_chibi:
+        y_head, y_neck, y_chest, y_waist, y_pelvis = 0.44, 0.08, -0.06, -0.24, -0.38
+        y_knee, y_ankle = -0.64, -0.88
+    elif pose == "lotus":
+        y_head, y_neck, y_chest, y_waist, y_pelvis = 0.48, 0.22, 0.04, -0.20, -0.42
+        y_knee, y_ankle = -0.56, -0.68
+    else:
+        y_head, y_neck, y_chest, y_waist, y_pelvis = 0.78, 0.56, 0.36, 0.12, -0.06
+        y_knee, y_ankle = -0.48, -0.88
+
+    lean_z = 0.10 if pose == "run" else 0.0
+
+    # 1) Sculpted Head + Jaw + Neck + Trapezius (HQ Ellipsoids)
+    shapes.append(S("Cranium", "ellipsoid", [0.0, y_head, lean_z - 0.01],
+                    [round(0.115 * head_sc, 4), round(0.135 * head_sc, 4), round(0.128 * head_sc, 4)], col, k=bk * 0.7, **kw))
+    shapes.append(S("Jaw", "ellipsoid", [0.0, round(y_head - 0.085 * head_sc, 4), round(lean_z + 0.032 * head_sc, 4)],
+                    [round(0.082 * head_sc, 4), round(0.075 * head_sc, 4), round(0.095 * head_sc, 4)], col, rot=[8, 0, 0], k=bk * 0.8, **kw))
+    shapes.append(S("Neck", "capsule", [0.0, y_neck, lean_z * 0.8 - 0.01], [0.056, 0.075, 0.056], col, k=bk, **kw))
+    shapes.append(S("Trapezius", "ellipsoid", [0.0, y_chest + 0.13, lean_z * 0.7 - 0.02], [sh_w * 0.84, 0.072, 0.095], col, k=bk * 1.1, **kw))
+
+    # 2) Sculpted Anatomical Torso (Ribcage + Pectorals + Waist + Pelvis + Glutes)
+    shapes.append(S("Ribcage", "ellipsoid", [0.0, y_chest, lean_z * 0.5], [chest_rx, 0.175, 0.135], col, rot=[-5 if pose == "run" else 3, 0, 0], k=bk * 1.1, **kw))
+    pec_sz = [0.086, 0.074, 0.074] if is_fem else [0.106, 0.056, 0.042]
+    pec_z = (lean_z * 0.5 + 0.095) if is_fem else (lean_z * 0.5 + 0.088)
+    shapes.append(S("Pectorals", "ellipsoid", [chest_rx * 0.48, y_chest + 0.025, pec_z],
+                    pec_sz, col, mirror=[True, False, False], k=bk, **kw))
+    shapes.append(S("Abdomen", "ellipsoid", [0.0, y_waist, lean_z * 0.25 + 0.01], [waist_rx, 0.155, 0.112], col, k=bk * 1.2, **kw))
+    shapes.append(S("Pelvis", "ellipsoid", [0.0, y_pelvis, 0.0], [hip_rx, 0.125, 0.122], col, k=bk * 1.1, **kw))
+    shapes.append(S("Glutes", "ellipsoid", [hip_rx * 0.45, y_pelvis - 0.03, -0.072], [0.092, 0.098, 0.088], col,
+                    mirror=[True, False, False], k=bk, **kw))
+
+    # 3) Articulated Arms (Mirrored for symmetric poses, independent Left/Right for dynamic poses)
+    y_sh = y_chest + 0.10
+    if pose in ("a_pose", "t_pose", "heroic", "lotus"):
+        sh = [sh_w, y_sh, 0.0]
+        if pose == "t_pose":
+            el = [sh_w + 0.27, y_sh - 0.01, 0.0]
+            wr = [sh_w + 0.52, y_sh - 0.02, 0.0]
+            hd = [sh_w + 0.57, y_sh - 0.02, 0.0]
+        elif pose == "heroic":
+            el = [sh_w + 0.16, y_waist + 0.08, -0.04]
+            wr = [hip_rx + 0.03, y_pelvis + 0.06, 0.06]
+            hd = [hip_rx - 0.01, y_pelvis + 0.02, 0.09]
+        elif pose == "lotus":
+            el = [sh_w + 0.09, y_waist - 0.04, 0.04]
+            wr = [0.26, y_pelvis - 0.08, 0.24]
+            hd = [0.24, y_pelvis - 0.07, 0.31]
+        else:  # a_pose
+            el = [sh_w + 0.12, y_waist + 0.02, -0.02]
+            wr = [sh_w + 0.21, y_pelvis - 0.15, 0.04]
+            hd = [sh_w + 0.23, y_pelvis - 0.19, 0.05]
+
+        shapes.append(S("Deltoid", "ellipsoid", sh, [0.082 * limb_sc, 0.088 * limb_sc, 0.080 * limb_sc], col, mirror=[True, False, False], k=bk, **kw))
+        ua = _capsule_between("Upper Arm", sh, el, 0.056 * limb_sc, col, k=bk, **kw); ua["mirror"] = [True, False, False]; shapes.append(ua)
+        fa = _capsule_between("Forearm", el, wr, 0.045 * limb_sc, col, k=bk, **kw); fa["mirror"] = [True, False, False]; shapes.append(fa)
+        shapes.append(S("Hand", "ellipsoid", hd, [0.036 * limb_sc, 0.068 * limb_sc, 0.028 * limb_sc], col, mirror=[True, False, False], k=bk * 0.6, **kw))
+        if style in ("mannequin", "cyber"):
+            shapes.append(S("Elbow Joint", "sphere", el, [0.054] * 3, acc, mirror=[True, False, False], **acc_kw))
+    else:
+        # Dynamic asymmetric arms (Run / Kick)
+        if pose == "run":
+            arm_sides = [
+                ("R", [sh_w, y_sh, lean_z * 0.5], [sh_w + 0.08, y_waist + 0.04, 0.22], [sh_w + 0.02, y_chest - 0.02, 0.36]),
+                ("L", [-sh_w, y_sh, lean_z * 0.5], [-sh_w - 0.08, y_waist + 0.02, -0.20], [-sh_w - 0.04, y_pelvis - 0.04, -0.10]),
+            ]
+        else:  # kick
+            arm_sides = [
+                ("R", [sh_w, y_sh, 0.0], [sh_w + 0.18, y_chest - 0.02, 0.12], [sh_w + 0.10, y_chest + 0.10, 0.26]),
+                ("L", [-sh_w, y_sh, 0.0], [-sh_w - 0.22, y_waist + 0.06, -0.12], [-sh_w - 0.34, y_pelvis + 0.02, -0.18]),
+            ]
+        for side, sh, el, wr in arm_sides:
+            shapes.append(S(f"{side} Deltoid", "ellipsoid", sh, [0.080 * limb_sc, 0.084 * limb_sc, 0.078 * limb_sc], col, k=bk, **kw))
+            shapes.append(_capsule_between(f"{side} Upper Arm", sh, el, 0.054 * limb_sc, col, k=bk, **kw))
+            shapes.append(_capsule_between(f"{side} Forearm", el, wr, 0.044 * limb_sc, col, k=bk, **kw))
+            shapes.append(S(f"{side} Fist", "sphere", wr, [0.052 * limb_sc] * 3, col, k=bk * 0.5, **kw))
+
+    # 4) Articulated Legs & Flat-Trimmed Feet (SDF Trim -Y Cut for crisp flat soles!)
+    hip_x = hip_rx * 0.56
+    if pose == "lotus":
+        hp = [hip_x, y_pelvis - 0.04, 0.02]
+        kn = [0.34, y_pelvis - 0.18, 0.22]
+        an = [0.04, y_pelvis - 0.22, 0.30]
+        th = _capsule_between("Thigh", hp, kn, 0.082 * limb_sc, col, k=bk, **kw); th["mirror"] = [True, False, False]; shapes.append(th)
+        shn = _capsule_between("Shin", kn, an, 0.058 * limb_sc, col, k=bk, **kw); shn["mirror"] = [True, False, False]; shapes.append(shn)
+        shapes.append(S("Meditation Cushion", "cylinder", [0.0, y_pelvis - 0.34, 0.06], [0.44, 0.085, 0.44], acc, rnd=0.04, **acc_kw))
+    elif pose in ("run", "kick"):
+        if pose == "run":
+            leg_sides = [
+                ("R", [hip_x, y_pelvis - 0.04, 0.0], [hip_x + 0.02, -0.34, -0.26], [hip_x + 0.02, -0.68, -0.46], False),
+                ("L", [-hip_x, y_pelvis - 0.04, 0.0], [-hip_x - 0.01, -0.36, 0.24], [-hip_x - 0.01, -0.84, 0.12], True),
+            ]
+        else:  # kick
+            leg_sides = [
+                ("R", [hip_x, y_pelvis - 0.04, 0.0], [hip_x + 0.28, 0.08, 0.26], [hip_x + 0.54, 0.28, 0.52], False),
+                ("L", [-hip_x, y_pelvis - 0.04, 0.0], [-hip_x, -0.48, 0.0], [-hip_x, -0.88, 0.0], True),
+            ]
+        for side, hp, kn, an, grounded in leg_sides:
+            shapes.append(_capsule_between(f"{side} Thigh", hp, kn, 0.084 * limb_sc, col, k=bk, **kw))
+            shapes.append(_capsule_between(f"{side} Calf", kn, an, 0.058 * limb_sc, col, k=bk, **kw))
+            ft_pos = [an[0], an[1] - 0.05, an[2] + 0.06]
+            shapes.append(S(f"{side} Foot", "ellipsoid", ft_pos, [0.058, 0.052, 0.125], col, k=bk * 0.6,
+                            trimAxis=4 if grounded else 0, trimOffset=0.018, trimSmooth=0.01, **kw))
+    else:
+        hp = [hip_x, y_pelvis - 0.04, 0.0]
+        kn = [hip_x + (0.02 if pose == "heroic" else 0.01), y_knee, 0.02]
+        an = [hip_x + (0.04 if pose == "heroic" else 0.02), y_ankle, 0.0]
+        th = _capsule_between("Thigh", hp, kn, 0.086 * limb_sc, col, k=bk, **kw); th["mirror"] = [True, False, False]; shapes.append(th)
+        shn = _capsule_between("Calf", kn, an, 0.058 * limb_sc, col, k=bk, **kw); shn["mirror"] = [True, False, False]; shapes.append(shn)
+        # Razor-flat grounded soles using SDF Trim (-Y Cut)
+        shapes.append(S("Foot", "ellipsoid", [an[0], y_ankle - 0.055, 0.058], [0.060, 0.054, 0.128], col,
+                        mirror=[True, False, False], k=bk * 0.6, trimAxis=4, trimOffset=0.020, trimSmooth=0.01, **kw))
+        if style in ("mannequin", "cyber"):
+            shapes.append(S("Knee Joint", "sphere", kn, [0.062] * 3, acc, mirror=[True, False, False], **acc_kw))
+
+    # 5) Style-specific showcase attachments using our NEWEST SDF tools!
+    if style == "cyber":
+        # Glowing chest core + Helix SDF spine actuator!
+        shapes.append(S("Chest Core", "sphere", [0.0, y_chest + 0.03, 0.13], [0.065, 0.065, 0.045], glow, roughness=0.08, emission=4.5, emissiveCol=glow))
+        shapes.append(S("Core Ring", "torus", [0.0, y_chest + 0.03, 0.135], [0.082, 0.014, 0.014], acc, rot=[90, 0, 0], **acc_kw))
+        shapes.append(S("Spine Helix Coil", "helix", [0.0, y_waist + 0.10, -0.145], [0.055, 0.24, 0.018], glow,
+                        trapTopWidth=5.0, roughness=0.15, metallic=0.85, emission=2.0, emissiveCol=glow))
+    elif style == "knight":
+        # Variable-Fillet Polygon armored breastplate + Sweep SDF flowing cape ribbon!
+        shapes.append(S("Armor Breastplate", "polygon", [0.0, y_chest - 0.02, 0.105], [0.04, 0.5, 0.048], acc, rnd=0.015,
+                        cp=[[-0.21, 0.18, 0.0], [0.21, 0.18, 0.0], [0.16, -0.18, 0.0], [0.0, -0.26, 0.0], [-0.16, -0.18, 0.0]],
+                        cr=[0.06, 0.06, 0.08, 0.03, 0.08], **acc_kw))
+        shapes.append(S("Pauldron", "ellipsoid", [sh_w + 0.03, y_sh + 0.04, 0.0], [0.115, 0.095, 0.115], acc,
+                        mirror=[True, False, False], **acc_kw))
+        shapes.append(S("Hero Cape Sweep", "sweep", [0.0, 0.0, 0.0], [0.5, 0.5, 0.5], "#8e222e",
+                        sweepProfile=5, twist=0.15, roughness=0.72,
+                        cp=[[0.0, y_sh + 0.05, -0.13], [0.0, y_waist, -0.22], [0.0, -0.35, -0.30], [0.0, -0.82, -0.40]],
+                        cr=[0.14, 0.18, 0.22, 0.25]))
+    elif style == "anime" or pose == "kick":
+        # Flowing Sweep SDF scarf / martial arts sash ribbon!
+        ribbon_col = "#d83848" if style == "anime" else "#1c1f26"
+        ry = y_neck - 0.02 if style == "anime" else y_waist - 0.04
+        shapes.append(S("Flowing Sash Sweep", "sweep", [0.0, 0.0, 0.0], [0.5, 0.5, 0.5], ribbon_col,
+                        sweepProfile=5, twist=0.45, roughness=0.62,
+                        cp=[[0.04, ry, -0.10], [0.18, ry - 0.06, -0.24], [0.34, ry - 0.16, -0.36], [0.46, ry - 0.22, -0.48]],
+                        cr=[0.055, 0.065, 0.070, 0.055]))
+        if style == "anime":
+            shapes.append(S("Anime Hair Cap", "ellipsoid", [0.0, y_head + 0.06, -0.02], [0.145, 0.135, 0.150], "#262c3e", roughness=0.38, k=0.03))
+    elif style == "statue":
+        shapes.append(S("Marble Plinth", "box", [0.0, -0.96, 0.02], [0.34, 0.05, 0.28], acc, rnd=0.015, **acc_kw))
+    elif style == "ecorche":
+        # Ivory spine & collarbone accents for anatomical study
+        shapes.append(S("Clavicle Bone", "capsule", [0.11, y_chest + 0.14, 0.09], [0.018, 0.095, 0.018], acc,
+                        rot=[0, 0, 82], mirror=[True, False, False], roughness=0.52))
+        shapes.append(S("Spine Ridge", "capsule", [0.0, y_waist + 0.10, -0.11], [0.024, 0.22, 0.024], acc, roughness=0.52))
+
+    return shapes
+
+
+BODY_SPECS = [
+    ("Athletic Male A-Pose", 1, "Create an anatomically proportioned athletic male human body in sculpting A-pose", build_human_body,
+     {"style": "male", "pose": "a_pose", "c1": "#e5b496", "c2": "#c89678"}),
+    ("Athletic Female A-Pose", 1, "Create an anatomically proportioned athletic female human body in sculpting A-pose", build_human_body,
+     {"style": "female", "pose": "a_pose", "c1": "#e8baa0", "c2": "#cf9c80"}),
+    ("Human T-Pose Rig Base", 1, "Create a neutral rigging-ready human T-pose anatomical base mesh", build_human_body,
+     {"style": "male", "pose": "t_pose", "c1": "#d8c4b4", "c2": "#b8a292"}),
+    ("Heroic Stance Figure", 1, "Create a confident heroic stance human figure with hands on hips", build_human_body,
+     {"style": "male", "pose": "heroic", "c1": "#dfb092", "c2": "#c49274"}),
+    ("Sprinter Running Body", 1, "Create a dynamic mid-stride running human body leaning forward", build_human_body,
+     {"style": "male", "pose": "run", "c1": "#e0ae8e", "c2": "#c69474"}),
+    ("Martial Arts High Kick", 1, "Create a dynamic martial arts human body doing a high kick with flowing black sash", build_human_body,
+     {"style": "male", "pose": "kick", "c1": "#e2b294", "c2": "#1c1f26"}),
+    ("Meditating Lotus Body", 1, "Create a calm meditating human figure sitting in lotus pose on a cushion", build_human_body,
+     {"style": "female", "pose": "lotus", "c1": "#e6b89c", "c2": "#58446e"}),
+    ("Wooden Artist Mannequin", 1, "Create an articulated oak wooden artist mannequin figure with dark ball joints", build_human_body,
+     {"style": "mannequin", "pose": "a_pose", "c1": "#c89662", "c2": "#4a3220", "rough": 0.54, "procMat": "wood"}),
+    ("Classical Marble Statue", 1, "Create a classical carved white marble standing human statue on a plinth", build_human_body,
+     {"style": "statue", "pose": "heroic", "c1": "#eceae4", "c2": "#c8c4ba", "rough": 0.34, "procMat": "stone"}),
+    ("Classical Marble Bust", 1, "Create a classical carved white marble human bust with trimmed torso on a stone pedestal", build_human_body,
+     {"style": "statue", "pose": "bust", "c1": "#efede8", "c2": "#c8c4ba", "rough": 0.32, "procMat": "stone"}),
+    ("Cybernetic Android Body", 1, "Create a sleek metallic cybernetic android body with glowing cyan chest core and helix spine coil", build_human_body,
+     {"style": "cyber", "pose": "a_pose", "c1": "#cfd6e0", "c2": "#28303d", "glow": "#42d8ff", "met": 0.88, "rough": 0.24}),
+    ("Armored Paladin Body", 1, "Create a medieval armored paladin human body with polygon breastplate, pauldrons, and flowing crimson cape", build_human_body,
+     {"style": "knight", "pose": "heroic", "c1": "#8e96a4", "c2": "#d4a442", "met": 0.86, "rough": 0.28, "wear": 0.28}),
+    ("Stylized Anime Hero", 1, "Create a slender stylized anime hero body with flowing red scarf ribbon", build_human_body,
+     {"style": "anime", "pose": "a_pose", "c1": "#f0c8b0", "c2": "#262c3e"}),
+    ("Chibi Mascot Body", 1, "Create a cute 3-head chibi stylized human mascot body in A-pose", build_human_body,
+     {"style": "chibi", "pose": "a_pose", "c1": "#f2c6ac", "c2": "#4c78c8"}),
+    ("Ecorche Anatomy Model", 1, "Create a crimson muscle-study ecorche human anatomy figure with ivory collarbone and spine accents", build_human_body,
+     {"style": "ecorche", "pose": "a_pose", "c1": "#a83834", "c2": "#ece4d0", "rough": 0.46}),
+]
+
+SPECS.extend(BODY_SPECS)
+
+
 def apply_semantic_structure(name: str, idx: int, shapes: list) -> list:
     """Apply genuine per-object structural variations (proportions, attachments, cutouts, bevels)."""
     lo = name.lower()
@@ -1987,7 +2263,7 @@ def apply_semantic_structure(name: str, idx: int, shapes: list) -> list:
 
 
 def main() -> int:
-    assert len(SPECS) == 470, f"Expected 470 specs, got {len(SPECS)}"
+    assert len(SPECS) == 485, f"Expected 485 specs, got {len(SPECS)}"
     seen = set()
     cat_counts = [0] * len(CATEGORIES)
     out_path = os.path.join(SCRIPT_DIR, "schematics_db.jsonl")
@@ -2000,7 +2276,7 @@ def main() -> int:
         seen.add(name)
         cat_counts[cat_idx] += 1
 
-        raw_shapes = builder(params) if builder is build_hand else apply_semantic_structure(name, idx, builder(params))
+        raw_shapes = builder(params) if builder in (build_hand, build_human_body) else apply_semantic_structure(name, idx, builder(params))
         raw_obj = {"group_name": name, "shapes": raw_shapes}
         norm = validate_and_normalize_schematic(json.dumps(raw_obj))
         assert 4 <= len(norm["shapes"]) <= 32, f"{name} bad shape count {len(norm['shapes'])}"
