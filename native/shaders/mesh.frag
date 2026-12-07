@@ -56,6 +56,13 @@ vec3 agx(vec3 val) {
   return clamp(val, 0.0, 1.0);
 }
 
+vec3 srgbToLinear(vec3 c) {
+  c = clamp(c, 0.0, 1.0);
+  vec3 sLo = c / 12.92;
+  vec3 sHi = pow((c + 0.055) / 1.055, vec3(2.4));
+  return mix(sHi, sLo, lessThanEqual(c, vec3(0.04045)));
+}
+
 vec3 linearToSrgb(vec3 c) {
   c = clamp(c, 0.0, 1.0);
   vec3 sLo = c * 12.92;
@@ -69,7 +76,7 @@ void main() {
   if (dot(n, v) < 0.0) n = -n;
 
   vec4 texCol = (uHasTex > 0) ? texture(uBaseTex, vUv) : vec4(1.0);
-  vec3 albedo = vCol.rgb * texCol.rgb;
+  vec3 albedo = srgbToLinear(vCol.rgb) * srgbToLinear(texCol.rgb);
 
   vec3 fw = normalize(uTarget - uCam);
   vec3 rt = normalize(cross(fw, vec3(0.0, 1.0, 0.0)));
@@ -85,7 +92,7 @@ void main() {
   vec3 hVec = normalize(keyDir + v);
   float spec = pow(max(dot(n, hVec), 0.0), 48.0) * 0.18;
 
-  vec3 col = albedo * (key * uSunCol * max(uSunI * 0.32, 0.4) + fill * vec3(0.82, 0.88, 1.0) + hemi * uSky * vec3(0.92, 0.95, 1.0)) + vec3(spec) * uSunCol;
+  vec3 col = albedo * (key * uSunCol * max(uSunI * 0.50, 0.65) + fill * vec3(0.85, 0.90, 1.0) + hemi * max(uSky, 0.5) * vec3(0.92, 0.95, 1.0)) + vec3(spec) * uSunCol;
 
   float alpha = vCol.a * texCol.a;
   if (uSelected > 0) {

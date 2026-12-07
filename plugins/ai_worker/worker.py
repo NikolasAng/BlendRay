@@ -40,6 +40,7 @@ def _ensure_torchmcubes() -> None:
         def marching_cubes(density, threshold: float):
             arr = density.detach().cpu().numpy() if hasattr(density, "detach") else density
             verts, faces = mcubes.marching_cubes(arr, threshold)
+            verts = verts[:, [2, 1, 0]]
             return (
                 torch.from_numpy(verts.copy()).float(),
                 torch.from_numpy(faces.copy()).long(),
@@ -54,6 +55,7 @@ def _ensure_torchmcubes() -> None:
         def marching_cubes(density, threshold: float):
             arr = density.detach().cpu().numpy() if hasattr(density, "detach") else density
             verts, faces, _, _ = _sk_mc(arr, level=threshold)
+            verts = verts[:, [2, 1, 0]]
             return (
                 torch.from_numpy(verts.copy()).float(),
                 torch.from_numpy(faces.copy()).long(),
@@ -184,7 +186,7 @@ def main() -> None:
 
     try:
         from tsr.system import TSR
-        from tsr.utils import remove_background, resize_foreground
+        from tsr.utils import remove_background, resize_foreground, to_gradio_3d_orientation
     except ImportError as exc:
         fail(3, f"TripoSR package ('tsr') not installed in this Python environment ({exc}). Run plugins/ai_worker/setup_venv.ps1 or see plugins/ai_worker/README.md.")
 
@@ -203,16 +205,20 @@ def main() -> None:
     sys.stdout.flush()
     try:
         if not args.no_remove_bg:
-            try:
-                import rembg
-                rembg_sess = rembg.new_session()
-                img = remove_background(img, rembg_sess)
+            has_alpha = (img.mode == "RGBA" and img.getextrema()[3][0] < 255)
+            if has_alpha:
                 img = resize_foreground(img, 0.85)
-            except ImportError:
-                sys.stdout.write("INFO: rembg not installed; using raw image without background removal.\n")
-                sys.stdout.flush()
-                if img.mode != "RGB":
-                    img = img.convert("RGB")
+            else:
+                try:
+                    import rembg
+                    rembg_sess = rembg.new_session()
+                    img = remove_background(img, rembg_sess)
+                    img = resize_foreground(img, 0.85)
+                except ImportError:
+                    sys.stdout.write("INFO: rembg not installed; using raw image without background removal.\n")
+                    sys.stdout.flush()
+                    if img.mode != "RGB":
+                        img = img.convert("RGB")
         if img.mode == "RGBA":
             arr = np.array(img).astype(np.float32) / 255.0
             rgb = arr[:, :, :3] * arr[:, :, 3:4] + (1.0 - arr[:, :, 3:4]) * 0.5
@@ -261,7 +267,8 @@ def main() -> None:
     sys.stdout.write("STAGE:exporting\n")
     sys.stdout.flush()
     try:
-        meshes[0].export(args.out)
+        mesh_out = to_gradio_3d_orientation(meshes[0])
+        mesh_out.export(args.out)
     except Exception as exc:
         fail(1, f"Failed to export GLB '{args.out}': {exc}\n{traceback.format_exc()}")
 
