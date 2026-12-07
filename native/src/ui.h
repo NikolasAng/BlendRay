@@ -85,6 +85,11 @@ struct UiContext {
   char aiImgPath[512] = {};
   int aiDeviceIdx = 0;
   bool aiRemoveBg = true;
+  int aiBackendIdx = 0; // 0=triposr, 1=hunyuan3d, 2=cloud_tripo, 3=cloud_fal
+  int aiQualityIdx = 1; // 0=Fast(192), 1=Balanced(256), 2=High(320)
+  bool aiSmooth = true;
+  bool aiBakeTex = false;
+  char aiApiKey[256] = {};
 };
 
 void applyRayFieldTheme(bool dark);

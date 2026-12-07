@@ -7,17 +7,32 @@
 struct AiWorkerEnv {
   bool workerFound = false;
   bool setupScriptFound = false;
+  bool hunyuanSetupFound = false;
   bool venvPythonFound = false;
   bool systemPythonFallback = false;
   bool depsReady = false;
   bool cudaAvailable = false;
+  bool hunyuanReady = false;
+  bool bakeReady = false;
   bool weightsFound = false;
   std::string workerDir;
   std::string workerPyPath;
   std::string setupScriptPath;
+  std::string hunyuanSetupPath;
   std::string pythonExePath;
   std::string missingDepsNote;
   std::string weightsNote;
+};
+
+struct AiGenOptions {
+  std::string backend = "triposr"; // "triposr", "hunyuan3d", "cloud_tripo", "cloud_fal"
+  bool useCuda = false;
+  bool removeBg = true;
+  int mcResolution = 256;
+  int smoothIters = 10;
+  bool bakeTexture = false;
+  int texResolution = 1024;
+  std::string apiKey;
 };
 
 class AiWorkerRunner {
@@ -36,10 +51,10 @@ public:
 
   bool startGeneration(const std::string& imagePath,
                        const std::string& outGlbPath,
-                       bool useCuda,
-                       bool removeBg,
-                       int mcResolution = 256);
+                       const AiGenOptions& opts);
   bool startSetup(bool useCuda);
+  bool startHunyuanSetup();
+  bool hasCloudEnvKey(const std::string& backend) const;
   void cancel();
   void shutdown();
 
@@ -51,7 +66,9 @@ private:
                           const std::string& workDir,
                           const std::string& initialStatus,
                           bool isSetup,
-                          const std::string& expectedOutFile);
+                          const std::string& expectedOutFile,
+                          const std::string& envVarName = "",
+                          const std::string& envVarValue = "");
 
   AiWorkerEnv m_env;
   std::thread m_thread;

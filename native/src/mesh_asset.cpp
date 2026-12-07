@@ -629,6 +629,7 @@ bool loadGltfOrGlb(const std::string& path, bool isBinary, ImportedMesh& outMesh
       const GJson& imgJ = imagesJ->arr[imgIdx];
       int w = 0, h = 0, ch = 0;
       unsigned char* pixels = nullptr;
+      stbi_set_flip_vertically_on_load(0);
       int bvIdx = imgJ.get("bufferView") ? imgJ.get("bufferView")->asInt(-1) : -1;
       if (bvIdx >= 0 && bvIdx < (int)viewsJ->arr.size()) {
         const GJson& bv = viewsJ->arr[bvIdx];

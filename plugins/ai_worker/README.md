@@ -2,9 +2,16 @@
 
 BlendRay keeps its C++ engine lightweight and isolated from Python/ML runtimes. To enable **AI Image-to-3D (Beta)** inside BlendRay, set up an isolated Python `.venv` in this directory.
 
+## Backends Supported
+1. **Local: TripoSR** (`--backend triposr`) — fast draft generation with **Taubin volume-preserving mesh smoothing**, small-sprite pre-upscaling, and optional UV texture baking (`xatlas` + `moderngl` when available). Quality presets: `Fast (192)`, `Balanced (256)`, `High (320)`.
+2. **Local: Hunyuan3D-2mini** (`--backend hunyuan3d`) — higher-detail local 3D diffusion (`tencent/Hunyuan3D-2mini`). Install add-on via **Install Hunyuan3D Add-on** in UI or `.\setup_hunyuan.ps1` (~6–8 GB VRAM recommended for GPU; CPU works slowly).
+3. **Cloud: Tripo3D API** (`--backend cloud_tripo`) — production-grade textured `.glb` in ~15–30s. Set `TRIPO_API_KEY` environment variable or enter key in UI (never saved to `.blendray` files).
+4. **Cloud: fal.ai Hunyuan3D v2** (`--backend cloud_fal`) — cloud Hunyuan3D v2 `.glb` + textures in ~20–40s. Set `FAL_KEY` environment variable or enter key in UI (never saved to `.blendray` files).
+
 ## Hardware Guidance
-- **Recommended GPU:** NVIDIA GPU with **~6 GB+ VRAM** (CUDA) for ~3–10s draft generation.
-- **CPU Fallback:** Supported via `--device cpu` (no GPU VRAM limit, ~30–120s per draft).
+- **Local TripoSR:** ~6 GB VRAM CUDA (3–10s) or CPU fallback (~30–90s).
+- **Local Hunyuan3D-2mini:** ~6–8 GB VRAM CUDA recommended.
+- **Cloud APIs:** Zero local GPU/PyTorch requirements (uses system/venv Python standard library).
 
 ## Step-by-Step Windows Setup
 

@@ -76,7 +76,7 @@ void main() {
   if (dot(n, v) < 0.0) n = -n;
 
   vec4 texCol = (uHasTex > 0) ? texture(uBaseTex, vUv) : vec4(1.0);
-  vec3 albedo = srgbToLinear(vCol.rgb) * srgbToLinear(texCol.rgb);
+  vec3 albedo = srgbToLinear(vCol.rgb) * texCol.rgb;
 
   vec3 fw = normalize(uTarget - uCam);
   vec3 rt = normalize(cross(fw, vec3(0.0, 1.0, 0.0)));
@@ -85,12 +85,12 @@ void main() {
   vec3 keyDir = normalize(uSun);
   vec3 fillDir = normalize(-rt * 0.72 + up * 0.48 - fw * 0.35);
 
-  float key = max(dot(n, keyDir), 0.0);
-  float fill = max(dot(n, fillDir), 0.0) * 0.35;
-  float hemi = (n.y * 0.5 + 0.5) * 0.36 + 0.16;
+  float key = max((dot(n, keyDir) + 0.15) / 1.15, 0.0);
+  float fill = max(dot(n, fillDir), 0.0) * 0.38;
+  float hemi = (n.y * 0.5 + 0.5) * 0.38 + 0.18;
 
   vec3 hVec = normalize(keyDir + v);
-  float spec = pow(max(dot(n, hVec), 0.0), 48.0) * 0.18;
+  float spec = pow(max(dot(n, hVec), 0.0), 24.0) * 0.06;
 
   vec3 col = albedo * (key * uSunCol * max(uSunI * 0.50, 0.65) + fill * vec3(0.85, 0.90, 1.0) + hemi * max(uSky, 0.5) * vec3(0.92, 0.95, 1.0)) + vec3(spec) * uSunCol;
 

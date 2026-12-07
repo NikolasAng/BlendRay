@@ -1664,35 +1664,85 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
     ImGui::Separator();
     if (ImGui::CollapsingHeader("AI Image-to-3D (Beta)")) {
       const AiWorkerEnv& env = ui.aiWorker.env();
-      bool workerReady = env.workerFound && !env.pythonExePath.empty() && env.depsReady;
+      const char* backendNames[] = {
+        "Local: TripoSR",
+        "Local: Hunyuan3D-2mini",
+        "Cloud: Tripo3D API",
+        "Cloud: fal.ai Hunyuan3D"
+      };
+      const char* backendIds[] = { "triposr", "hunyuan3d", "cloud_tripo", "cloud_fal" };
+      ImGui::Combo("Backend##ai_be", &ui.aiBackendIdx, backendNames, 4);
+      std::string curBackend = backendIds[std::clamp(ui.aiBackendIdx, 0, 3)];
+      bool isCloud = (ui.aiBackendIdx == 2 || ui.aiBackendIdx == 3);
+      bool isHunyuan = (ui.aiBackendIdx == 1);
+
+      bool tripoReady = env.workerFound && !env.pythonExePath.empty() && env.depsReady;
+      bool hyReady = env.workerFound && !env.pythonExePath.empty() && env.hunyuanReady;
+      bool cloudReady = env.workerFound && !env.pythonExePath.empty();
+      bool backendReady = isCloud ? cloudReady : (isHunyuan ? hyReady : tripoReady);
+
       if (ImGui::SmallButton("Refresh##ai_ref")) {
         ui.aiWorker.detectEnvironment(ui.exeDir);
         ui.aiDeviceIdx = ui.aiWorker.env().cudaAvailable ? 0 : 1;
       }
-      if (workerReady) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.40f, 0.85f, 0.45f, 1.0f));
-        ImGui::TextWrapped("Ready (%s, %s)",
-          env.venvPythonFound ? ".venv" : "System Python",
-          env.cudaAvailable ? "CUDA" : "CPU");
-        ImGui::PopStyleColor();
-      } else {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.65f, 0.30f, 1.0f));
-        ImGui::TextWrapped("Setup Required");
-        ImGui::PopStyleColor();
-        if (!env.missingDepsNote.empty()) {
-          ImGui::TextWrapped("%s", env.missingDepsNote.c_str());
+
+      if (isCloud) {
+        if (cloudReady) {
+          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.40f, 0.85f, 0.45f, 1.0f));
+          ImGui::TextWrapped("Cloud Ready (%s)", ui.aiBackendIdx == 2 ? "Tripo3D API" : "fal.ai");
+          ImGui::PopStyleColor();
+        } else {
+          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.65f, 0.30f, 1.0f));
+          ImGui::TextWrapped("Python interpreter + plugins/ai_worker/worker.py required.");
+          ImGui::PopStyleColor();
         }
-        ImGui::TextWrapped("Installs once into plugins/ai_worker/.venv (auto-detected on future launches).");
-        if (!ui.aiWorker.isRunning()) {
-          if (!env.setupScriptFound) ImGui::BeginDisabled();
-          if (ImGui::Button("Install AI Worker (One-Time)##ai_install", ImVec2(-1, 0))) {
-            ui.aiWorker.startSetup(ui.aiDeviceIdx == 0);
+        ImGui::InputText("API Key##ai_key", ui.aiApiKey, sizeof(ui.aiApiKey), ImGuiInputTextFlags_Password);
+        ImGui::TextDisabled("Or set %s env var (never saved to .blendray)",
+                            ui.aiBackendIdx == 2 ? "TRIPO_API_KEY" : "FAL_KEY");
+      } else if (isHunyuan) {
+        if (hyReady) {
+          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.40f, 0.85f, 0.45f, 1.0f));
+          ImGui::TextWrapped("Hunyuan3D-2mini Ready (%s)", env.cudaAvailable ? "CUDA" : "CPU");
+          ImGui::PopStyleColor();
+        } else {
+          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.65f, 0.30f, 1.0f));
+          ImGui::TextWrapped("Hunyuan3D Add-on Not Installed");
+          ImGui::PopStyleColor();
+          ImGui::TextWrapped("Higher-detail local 3D diffusion (~6-8 GB VRAM GPU recommended).");
+          if (!ui.aiWorker.isRunning()) {
+            if (!tripoReady || !env.hunyuanSetupFound) ImGui::BeginDisabled();
+            if (ImGui::Button("Install Hunyuan3D Add-on##ai_hy_install", ImVec2(-1, 0))) {
+              ui.aiWorker.startHunyuanSetup();
+            }
+            if (!tripoReady || !env.hunyuanSetupFound) ImGui::EndDisabled();
           }
-          if (!env.setupScriptFound) ImGui::EndDisabled();
         }
-      }
-      if (!env.weightsNote.empty()) {
-        ImGui::TextWrapped("%s", env.weightsNote.c_str());
+      } else {
+        if (tripoReady) {
+          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.40f, 0.85f, 0.45f, 1.0f));
+          ImGui::TextWrapped("Ready (%s, %s)",
+            env.venvPythonFound ? ".venv" : "System Python",
+            env.cudaAvailable ? "CUDA" : "CPU");
+          ImGui::PopStyleColor();
+        } else {
+          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.65f, 0.30f, 1.0f));
+          ImGui::TextWrapped("Setup Required");
+          ImGui::PopStyleColor();
+          if (!env.missingDepsNote.empty()) {
+            ImGui::TextWrapped("%s", env.missingDepsNote.c_str());
+          }
+          ImGui::TextWrapped("Installs once into plugins/ai_worker/.venv (auto-detected on future launches).");
+          if (!ui.aiWorker.isRunning()) {
+            if (!env.setupScriptFound) ImGui::BeginDisabled();
+            if (ImGui::Button("Install AI Worker (One-Time)##ai_install", ImVec2(-1, 0))) {
+              ui.aiWorker.startSetup(ui.aiDeviceIdx == 0);
+            }
+            if (!env.setupScriptFound) ImGui::EndDisabled();
+          }
+        }
+        if (!env.weightsNote.empty()) {
+          ImGui::TextWrapped("%s", env.weightsNote.c_str());
+        }
       }
 
       if (ImGui::Button("Choose Image...##ai_pick", ImVec2(-1, 0))) {
@@ -1706,9 +1756,22 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
         ImGui::TextDisabled("No image selected.");
       }
 
-      const char* devItems[] = { "CUDA (~6GB VRAM)", "CPU (Fallback)" };
-      ImGui::Combo("Device##ai_dev", &ui.aiDeviceIdx, devItems, 2);
-      ImGui::Checkbox("Remove Background##ai_rembg", &ui.aiRemoveBg);
+      if (!isCloud) {
+        if (!isHunyuan) {
+          const char* qualItems[] = { "Fast (192)", "Balanced (256)", "High (320)" };
+          ImGui::Combo("Quality##ai_q", &ui.aiQualityIdx, qualItems, 3);
+          ImGui::Checkbox("Smooth Surface##ai_smooth", &ui.aiSmooth);
+          if (env.bakeReady) {
+            ImGui::Checkbox("Bake UV Texture##ai_bake", &ui.aiBakeTex);
+          } else {
+            ui.aiBakeTex = false;
+            ImGui::TextDisabled("UV Bake: install xatlas+moderngl (optional)");
+          }
+        }
+        const char* devItems[] = { "CUDA (~6GB VRAM)", "CPU (Fallback)" };
+        ImGui::Combo("Device##ai_dev", &ui.aiDeviceIdx, devItems, 2);
+        ImGui::Checkbox("Remove Background##ai_rembg", &ui.aiRemoveBg);
+      }
 
       if (ui.aiWorker.isRunning()) {
         ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.35f, 1.0f), "%s", ui.aiWorker.statusText().c_str());
@@ -1717,7 +1780,8 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
           ui.aiWorker.cancel();
         }
       } else {
-        bool canRun = workerReady && ui.aiImgPath[0] != '\0';
+        bool hasKey = !isCloud || (ui.aiApiKey[0] != '\0') || ui.aiWorker.hasCloudEnvKey(curBackend);
+        bool canRun = backendReady && hasKey && (ui.aiImgPath[0] != '\0');
         if (!canRun) ImGui::BeginDisabled();
         if (ImGui::Button("Generate 3D Draft##ai_run", ImVec2(-1, 0))) {
           std::error_code ec;
@@ -1727,7 +1791,17 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
           auto ts = std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
           std::string outGlb = outDir + "/draft_" + std::to_string(ts) + ".glb";
-          ui.aiWorker.startGeneration(ui.aiImgPath, outGlb, ui.aiDeviceIdx == 0, ui.aiRemoveBg, 256);
+          const int resTable[3] = { 192, 256, 320 };
+          AiGenOptions opts;
+          opts.backend = curBackend;
+          opts.useCuda = (ui.aiDeviceIdx == 0);
+          opts.removeBg = ui.aiRemoveBg;
+          opts.mcResolution = resTable[std::clamp(ui.aiQualityIdx, 0, 2)];
+          opts.smoothIters = ui.aiSmooth ? 10 : 0;
+          opts.bakeTexture = ui.aiBakeTex;
+          opts.texResolution = 1024;
+          opts.apiKey = ui.aiApiKey;
+          ui.aiWorker.startGeneration(ui.aiImgPath, outGlb, opts);
         }
         if (!canRun) ImGui::EndDisabled();
       }

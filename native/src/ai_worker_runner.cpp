@@ -151,6 +151,11 @@ void AiWorkerRunner::detectEnvironment(const std::string& exeDir) {
       e.setupScriptFound = true;
       e.setupScriptPath = fs::weakly_canonical(setupPs1, ec).string();
     }
+    fs::path hyPs1 = fs::path(e.workerDir) / "setup_hunyuan.ps1";
+    if (fs::exists(hyPs1, ec)) {
+      e.hunyuanSetupFound = true;
+      e.hunyuanSetupPath = fs::weakly_canonical(hyPs1, ec).string();
+    }
     fs::path venvPy = fs::path(e.workerDir) / ".venv" / "Scripts" / "python.exe";
     if (fs::exists(venvPy, ec)) {
       e.venvPythonFound = true;
@@ -166,6 +171,8 @@ void AiWorkerRunner::detectEnvironment(const std::string& exeDir) {
     if (!e.pythonExePath.empty()) {
       std::string probeOut;
       if (runWorkerCheckProbe(e.pythonExePath, e.workerPyPath, e.workerDir, probeOut)) {
+        e.hunyuanReady = (probeOut.find("hy3d=1") != std::string::npos);
+        e.bakeReady = (probeOut.find("bake=1") != std::string::npos);
         if (probeOut.find("CHECK:OK:cuda=1") != std::string::npos) {
           e.depsReady = true;
           e.cudaAvailable = true;
@@ -174,7 +181,7 @@ void AiWorkerRunner::detectEnvironment(const std::string& exeDir) {
           e.cudaAvailable = false;
         } else if (size_t pos = probeOut.find("CHECK:MISSING:"); pos != std::string::npos) {
           size_t start = pos + 14;
-          size_t eol = probeOut.find_first_of("\r\n", start);
+          size_t eol = probeOut.find_first_of("\r\n:", start);
           std::string miss = probeOut.substr(start, eol == std::string::npos ? std::string::npos : eol - start);
           e.depsReady = false;
           e.missingDepsNote = "Missing packages: " + miss;
@@ -216,7 +223,9 @@ bool AiWorkerRunner::launchAsyncCommand(const std::string& cmd,
                                         const std::string& workDir,
                                         const std::string& initialStatus,
                                         bool isSetup,
-                                        const std::string& expectedOutFile) {
+                                        const std::string& expectedOutFile,
+                                        const std::string& envVarName,
+                                        const std::string& envVarValue) {
   if (m_running.load()) return false;
   if (m_thread.joinable()) m_thread.join();
 
@@ -234,7 +243,7 @@ bool AiWorkerRunner::launchAsyncCommand(const std::string& cmd,
     m_lastWasSetup = isSetup;
   }
 
-  m_thread = std::thread([this, cmd, workDir, isSetup, expectedOutFile]() {
+  m_thread = std::thread([this, cmd, workDir, isSetup, expectedOutFile, envVarName, envVarValue]() {
     SECURITY_ATTRIBUTES sa{};
     sa.nLength = sizeof(sa);
     sa.bInheritHandle = TRUE;
@@ -275,10 +284,21 @@ bool AiWorkerRunner::launchAsyncCommand(const std::string& cmd,
 
     PROCESS_INFORMATION pi{};
     std::string mutableCmd = cmd;
-    BOOL ok = CreateProcessA(
-      nullptr, mutableCmd.data(), nullptr, nullptr, TRUE,
-      CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, workDir.c_str(), &si, &pi
-    );
+    BOOL ok = FALSE;
+    {
+      static std::mutex envMtx;
+      std::lock_guard<std::mutex> elk(envMtx);
+      if (!envVarName.empty() && !envVarValue.empty()) {
+        SetEnvironmentVariableA(envVarName.c_str(), envVarValue.c_str());
+      }
+      ok = CreateProcessA(
+        nullptr, mutableCmd.data(), nullptr, nullptr, TRUE,
+        CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, workDir.c_str(), &si, &pi
+      );
+      if (!envVarName.empty() && !envVarValue.empty()) {
+        SetEnvironmentVariableA(envVarName.c_str(), nullptr);
+      }
+    }
     CloseHandle(outWrite);
     CloseHandle(errWrite);
 
@@ -329,14 +349,16 @@ bool AiWorkerRunner::launchAsyncCommand(const std::string& cmd,
         std::string stage = outAcc.substr(stPos + 6, eol == std::string::npos ? std::string::npos : eol - (stPos + 6));
         std::lock_guard<std::mutex> lk(m_mtx);
         if (stage == "preprocessing") m_status = "Preprocessing image...";
-        else if (stage == "loading_model") m_status = "Loading TripoSR model...";
-        else if (stage == "generating") m_status = "Generating 3D mesh...";
+        else if (stage == "loading_model") m_status = "Loading AI model...";
+        else if (stage == "generating") m_status = "Generating 3D geometry...";
+        else if (stage == "smoothing") m_status = "Smoothing surface...";
+        else if (stage == "baking") m_status = "Baking UV texture...";
         else if (stage == "exporting") m_status = "Exporting GLB...";
         else if (stage == "venv") m_status = "Creating Python .venv (1/5)...";
         else if (stage == "pytorch") m_status = "Installing PyTorch (2/5)...";
         else if (stage == "deps") m_status = "Installing worker packages (3/5)...";
-        else if (stage == "triposr") m_status = "Cloning TripoSR (4/5)...";
-        else if (stage == "verify") m_status = "Verifying AI worker (5/5)...";
+        else if (stage == "triposr") m_status = "Cloning AI model repo...";
+        else if (stage == "verify") m_status = "Verifying AI worker...";
       }
 
       if (m_cancelRequested.load()) {
@@ -402,27 +424,50 @@ bool AiWorkerRunner::launchAsyncCommand(const std::string& cmd,
   return true;
 }
 
+bool AiWorkerRunner::hasCloudEnvKey(const std::string& backend) const {
+  const char* var = (backend == "cloud_tripo") ? "TRIPO_API_KEY" : (backend == "cloud_fal" ? "FAL_KEY" : "");
+  if (!var[0]) return false;
+  const char* val = std::getenv(var);
+  return (val && val[0] != '\0');
+}
+
 bool AiWorkerRunner::startGeneration(const std::string& imagePath,
                                      const std::string& outGlbPath,
-                                     bool useCuda,
-                                     bool removeBg,
-                                     int mcResolution) {
+                                     const AiGenOptions& opts) {
   if (m_running.load()) return false;
-  if (!m_env.workerFound || m_env.pythonExePath.empty() || !m_env.depsReady) {
+  if (!m_env.workerFound || m_env.pythonExePath.empty()) {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    m_lastError = "Python interpreter or plugins/ai_worker/worker.py not found.";
+    return false;
+  }
+  bool isCloud = (opts.backend == "cloud_tripo" || opts.backend == "cloud_fal");
+  bool isHunyuan = (opts.backend == "hunyuan3d");
+  if (!isCloud && !isHunyuan && !m_env.depsReady) {
     std::lock_guard<std::mutex> lk(m_mtx);
     m_lastError = "TripoSR environment incomplete (" +
-                  (m_env.missingDepsNote.empty() ? "run plugins/ai_worker/setup_venv.ps1" : m_env.missingDepsNote) +
-                  "). See plugins/ai_worker/README.md.";
+                  (m_env.missingDepsNote.empty() ? "run Install AI Worker (One-Time)" : m_env.missingDepsNote) + ").";
+    return false;
+  }
+  if (isHunyuan && !m_env.hunyuanReady) {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    m_lastError = "Hunyuan3D add-on not installed. Click 'Install Hunyuan3D Add-on'.";
     return false;
   }
 
   std::string cmd = quoteArg(m_env.pythonExePath) + " " + quoteArg(m_env.workerPyPath) +
+                    " --backend " + opts.backend +
                     " --image " + quoteArg(imagePath) +
                     " --out " + quoteArg(outGlbPath) +
-                    " --device " + (useCuda ? "cuda" : "cpu") +
-                    " --mc-resolution " + std::to_string(mcResolution);
-  if (!removeBg) cmd += " --no-remove-bg";
-  return launchAsyncCommand(cmd, m_env.workerDir, "Starting TripoSR worker...", false, outGlbPath);
+                    " --device " + (opts.useCuda ? "cuda" : "cpu") +
+                    " --mc-resolution " + std::to_string(opts.mcResolution) +
+                    " --smooth-iters " + std::to_string(opts.smoothIters);
+  if (!opts.removeBg) cmd += " --no-remove-bg";
+  if (opts.bakeTexture) {
+    cmd += " --bake-texture --tex-resolution " + std::to_string(opts.texResolution);
+  }
+  std::string initMsg = isCloud ? "Uploading image to cloud 3D API..." : "Starting AI worker...";
+  std::string envName = (!opts.apiKey.empty()) ? "RAYFIELD_AI_API_KEY" : "";
+  return launchAsyncCommand(cmd, m_env.workerDir, initMsg, false, outGlbPath, envName, opts.apiKey);
 }
 
 bool AiWorkerRunner::startSetup(bool useCuda) {
@@ -435,6 +480,17 @@ bool AiWorkerRunner::startSetup(bool useCuda) {
   std::string cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File " + quoteArg(m_env.setupScriptPath);
   if (!useCuda) cmd += " -CpuOnly";
   return launchAsyncCommand(cmd, m_env.workerDir, "Starting AI worker setup...", true, "");
+}
+
+bool AiWorkerRunner::startHunyuanSetup() {
+  if (m_running.load()) return false;
+  if (!m_env.workerFound || !m_env.hunyuanSetupFound) {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    m_lastError = "Hunyuan3D setup script not found at plugins/ai_worker/setup_hunyuan.ps1.";
+    return false;
+  }
+  std::string cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File " + quoteArg(m_env.hunyuanSetupPath);
+  return launchAsyncCommand(cmd, m_env.workerDir, "Installing Hunyuan3D-2 add-on...", true, "");
 }
 
 void AiWorkerRunner::cancel() {
