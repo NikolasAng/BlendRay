@@ -94,6 +94,62 @@ def run_check() -> int:
     return 0
 
 
+def _remap_vit_state_dict(ckpt: dict, model_keys: set) -> dict:
+    old_prefix = "image_tokenizer.model.encoder.layer."
+    new_prefix = "image_tokenizer.model.layers."
+    expects_new = any(k.startswith(new_prefix) for k in model_keys)
+    has_old = any(k.startswith(old_prefix) for k in ckpt.keys())
+    if not (expects_new and has_old):
+        return ckpt
+
+    layer_map = (
+        (".attention.attention.query.", ".attention.q_proj."),
+        (".attention.attention.key.", ".attention.k_proj."),
+        (".attention.attention.value.", ".attention.v_proj."),
+        (".attention.output.dense.", ".attention.o_proj."),
+        (".intermediate.dense.", ".mlp.fc1."),
+        (".output.dense.", ".mlp.fc2."),
+        (".layernorm_before.", ".layernorm_before."),
+        (".layernorm_after.", ".layernorm_after."),
+    )
+    remapped = {}
+    for k, v in ckpt.items():
+        nk = k
+        if k.startswith(old_prefix):
+            rest = k[len(old_prefix):]
+            layer_idx, sep, tail = rest.partition(".")
+            if sep:
+                dot_tail = "." + tail
+                for src_pat, dst_pat in layer_map:
+                    if dot_tail.startswith(src_pat):
+                        suffix = dot_tail[len(src_pat):]
+                        nk = f"{new_prefix}{layer_idx}{dst_pat}{suffix}"
+                        break
+        remapped[nk] = v
+    return remapped
+
+
+def _load_tsr_model(repo_id: str, config_name: str, weight_name: str, tsr_cls):
+    import torch
+    from huggingface_hub import hf_hub_download
+    from omegaconf import OmegaConf
+
+    if os.path.isdir(repo_id):
+        config_path = os.path.join(repo_id, config_name)
+        weight_path = os.path.join(repo_id, weight_name)
+    else:
+        config_path = hf_hub_download(repo_id=repo_id, filename=config_name)
+        weight_path = hf_hub_download(repo_id=repo_id, filename=weight_name)
+
+    cfg = OmegaConf.load(config_path)
+    OmegaConf.resolve(cfg)
+    model = tsr_cls(cfg)
+    ckpt = torch.load(weight_path, map_location="cpu", weights_only=False)
+    ckpt = _remap_vit_state_dict(ckpt, set(model.state_dict().keys()))
+    model.load_state_dict(ckpt, strict=True)
+    return model
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="BlendRay local TripoSR Image-to-3D worker")
     parser.add_argument("--check", action="store_true", help="Probe installed dependencies & CUDA availability and exit")
@@ -169,10 +225,11 @@ def main() -> None:
     sys.stdout.write("STAGE:loading_model\n")
     sys.stdout.flush()
     try:
-        model = TSR.from_pretrained(
+        model = _load_tsr_model(
             "stabilityai/TripoSR",
-            config_name="config.yaml",
-            weight_name="model.ckpt",
+            "config.yaml",
+            "model.ckpt",
+            TSR,
         )
         model.renderer.set_chunk_size(8192)
         model.to(device)

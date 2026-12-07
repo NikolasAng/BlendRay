@@ -378,8 +378,12 @@ bool AiWorkerRunner::launchAsyncCommand(const std::string& cmd,
       auto extractErr = [](std::string src) {
         while (!src.empty() && (src.back() == '\r' || src.back() == '\n' || src.back() == ' ')) src.pop_back();
         size_t errPos = src.rfind("ERROR:");
-        if (errPos != std::string::npos) return src.substr(errPos);
-        if (src.size() > 260) return src.substr(src.size() - 260);
+        if (errPos != std::string::npos) src = src.substr(errPos);
+        else if (src.size() > 260) src = src.substr(src.size() - 260);
+        if (src.size() > 280) {
+          src.resize(277);
+          src += "...";
+        }
         return src;
       };
       std::string msg = extractErr(errAcc);

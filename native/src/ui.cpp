@@ -1150,6 +1150,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
     if (ui.aiWorker.pollCompletion(doneGlb, doneErr, &wasSetup)) {
       if (!doneErr.empty()) {
         state.statusMsg = doneErr;
+        ui.aiWorker.detectEnvironment(ui.exeDir);
       } else if (wasSetup) {
         ui.aiWorker.detectEnvironment(ui.exeDir);
         ui.aiDeviceIdx = ui.aiWorker.env().cudaAvailable ? 0 : 1;
@@ -1157,6 +1158,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
           ? "Local AI Worker installed and ready!"
           : ("Setup finished, check environment: " + ui.aiWorker.env().missingDepsNote);
       } else if (!doneGlb.empty()) {
+        ui.aiWorker.detectEnvironment(ui.exeDir);
         importExternalMeshAction(state, renderer, doneGlb, "Imported AI 3D draft.");
       }
     }
