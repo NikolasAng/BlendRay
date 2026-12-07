@@ -752,12 +752,21 @@ bool loadObj(const std::string& path, ImportedMesh& outMesh, std::string& errOut
     return newIdx;
   };
 
+  struct ObjSpan { size_t idxStart = 0, idxEnd = 0; };
+  std::vector<ObjSpan> objSpans;
+  objSpans.push_back({0, 0});
+
   std::string line;
   while (std::getline(ifs, line)) {
     if (line.empty() || line[0] == '#') continue;
     std::istringstream ss(line);
     std::string tag; ss >> tag;
-    if (tag == "v") {
+    if (tag == "o") {
+      if (!objSpans.empty()) objSpans.back().idxEnd = outMesh.indices.size();
+      if (objSpans.empty() || objSpans.back().idxEnd > objSpans.back().idxStart) {
+        objSpans.push_back({outMesh.indices.size(), outMesh.indices.size()});
+      }
+    } else if (tag == "v") {
       float x = 0, y = 0, z = 0;
       if (!(ss >> x >> y >> z)) continue;
       tmpPos.push_back(x); tmpPos.push_back(y); tmpPos.push_back(z);
@@ -808,9 +817,66 @@ bool loadObj(const std::string& path, ImportedMesh& outMesh, std::string& errOut
     }
   }
 
+  if (!objSpans.empty()) objSpans.back().idxEnd = outMesh.indices.size();
+
   if (outMesh.positions.empty() || outMesh.indices.size() < 3) {
     errOut = "OBJ file contains no valid triangles: " + path;
     return false;
+  }
+
+  // Filter out sparse giant studio/backdrop helper objects (e.g. <1% of faces, >3x extent of hero mesh)
+  if (objSpans.size() > 1) {
+    struct SpanInfo { size_t s, e, tris; float ext; };
+    std::vector<SpanInfo> infos;
+    size_t maxTris = 0, totalTris = outMesh.indices.size() / 3;
+    float heroExt = 1e-6f;
+    for (const auto& sp : objSpans) {
+      if (sp.idxEnd <= sp.idxStart) continue;
+      Vec3 bmin{1e30f, 1e30f, 1e30f}, bmax{-1e30f, -1e30f, -1e30f};
+      for (size_t i = sp.idxStart; i < sp.idxEnd; i++) {
+        uint32_t vi = outMesh.indices[i];
+        float x = outMesh.positions[vi * 3 + 0];
+        float y = outMesh.positions[vi * 3 + 1];
+        float z = outMesh.positions[vi * 3 + 2];
+        bmin.x = std::min(bmin.x, x); bmax.x = std::max(bmax.x, x);
+        bmin.y = std::min(bmin.y, y); bmax.y = std::max(bmax.y, y);
+        bmin.z = std::min(bmin.z, z); bmax.z = std::max(bmax.z, z);
+      }
+      float ext = std::max({bmax.x - bmin.x, bmax.y - bmin.y, bmax.z - bmin.z, 1e-6f});
+      size_t tris = (sp.idxEnd - sp.idxStart) / 3;
+      infos.push_back({sp.idxStart, sp.idxEnd, tris, ext});
+      if (tris > maxTris) { maxTris = tris; heroExt = ext; }
+    }
+    if (maxTris >= 500) {
+      std::vector<uint32_t> keptIdx;
+      for (const auto& inf : infos) {
+        if (inf.tris * 20 < totalTris && inf.ext > heroExt * 3.0f) continue;
+        keptIdx.insert(keptIdx.end(), outMesh.indices.begin() + inf.s, outMesh.indices.begin() + inf.e);
+      }
+      if (keptIdx.size() >= 3 && keptIdx.size() < outMesh.indices.size()) {
+        std::vector<int32_t> remap(outMesh.positions.size() / 3, -1);
+        std::vector<float> nPos, nCol, nNrm, nUv;
+        for (uint32_t& idx : keptIdx) {
+          if (remap[idx] < 0) {
+            int32_t ni = (int32_t)(nPos.size() / 3);
+            remap[idx] = ni;
+            nPos.insert(nPos.end(), {outMesh.positions[idx*3], outMesh.positions[idx*3+1], outMesh.positions[idx*3+2]});
+            if (idx*4+3 < outMesh.colors.size())
+              nCol.insert(nCol.end(), {outMesh.colors[idx*4], outMesh.colors[idx*4+1], outMesh.colors[idx*4+2], outMesh.colors[idx*4+3]});
+            if (idx*3+2 < outMesh.normals.size())
+              nNrm.insert(nNrm.end(), {outMesh.normals[idx*3], outMesh.normals[idx*3+1], outMesh.normals[idx*3+2]});
+            if (idx*2+1 < outMesh.uvs.size())
+              nUv.insert(nUv.end(), {outMesh.uvs[idx*2], outMesh.uvs[idx*2+1]});
+          }
+          idx = (uint32_t)remap[idx];
+        }
+        outMesh.positions = std::move(nPos);
+        outMesh.colors    = std::move(nCol);
+        outMesh.normals   = std::move(nNrm);
+        outMesh.uvs       = std::move(nUv);
+        outMesh.indices   = std::move(keptIdx);
+      }
+    }
   }
 
   if (!mtlTexPath.empty() && fs::exists(mtlTexPath)) {

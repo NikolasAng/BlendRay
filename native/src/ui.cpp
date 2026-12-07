@@ -267,7 +267,7 @@ static void importMeshSdfShape(SceneState& state, TextureBank& texBank, Shape* e
     state.commitUndo("Bake Mesh SDF: " + fn);
   }
   state.sceneDirty = state.renderDirty = true;
-  state.statusMsg = "Baked 64^3 Mesh SDF: " + fn;
+  state.statusMsg = "Baked 128^3 Mesh SDF: " + fn;
 }
 
 static void createGroupInstance(SceneState& state, int groupId) {
@@ -1848,7 +1848,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
     if (ImGui::SmallButton("SVG##p_svg")) importSvgShape(state, texBank);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Import .svg Vector File -> 3D Extruded SVG SDF");
     if (ImGui::SmallButton("Mesh SDF (.blend/.obj/.glb)##p_msdf")) importMeshSdfShape(state, texBank);
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Bake any 3D Mesh into a Volumetric 64^3 SDF (boolean & smooth-blend!)");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Bake any 3D Mesh into a Volumetric 128^3 SDF (boolean & smooth-blend!)");
 
     if (ImGui::BeginPopup("##glyph_picker")) {
       ImGui::TextColored(ImVec4(0.95f, 0.72f, 0.36f, 1.0f), "Select 3D Glyph SDF");
@@ -2071,7 +2071,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
         }
       }
       if (o->type == SHAPE_MESH_SDF) {
-        ImGui::TextColored(ImVec4(0.88f, 0.66f, 0.46f, 1.0f), "Volumetric Mesh SDF (64^3, Slot %d)", o->meshSdfSlot);
+        ImGui::TextColored(ImVec4(0.88f, 0.66f, 0.46f, 1.0f), "Volumetric Mesh SDF (128^3, Slot %d)", o->meshSdfSlot);
         if (ImGui::Button("Re-bake Mesh (.blend/.obj/.glb)...", ImVec2(-1, 0))) {
           importMeshSdfShape(state, texBank, o);
           chg = true;

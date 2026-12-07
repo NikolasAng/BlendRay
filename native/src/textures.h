@@ -10,7 +10,7 @@ constexpr int MAX_TEX_SLOTS = 8;
 constexpr int MAX_CUSTOM_DEC_SLOTS = 16;
 constexpr int BUILTIN_DEC_COUNT = 10;
 constexpr int TOTAL_DEC_SLOTS = BUILTIN_DEC_COUNT + MAX_CUSTOM_DEC_SLOTS; // 0..9 built-in, 10..25 custom/HD
-constexpr int MESH_SDF_RES = 64;
+constexpr int MESH_SDF_RES = 128;
 constexpr int MAX_MESH_SDF_SLOTS = 4;
 constexpr int GLYPH_PRESET_COUNT = 16;
 

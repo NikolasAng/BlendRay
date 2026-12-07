@@ -585,14 +585,14 @@ float sdSweep(vec3 p, const GpuShape sh, int nPts, int prof, float twistAmt) {
   return bestD;
 }
 
-// Volumetric 3D Mesh SDF sampled from 64x64x256 sampler3D (4 slots of 64^3)
+// Volumetric 3D Mesh SDF sampled from 128x128x512 sampler3D (4 slots of 128^3)
 float sdMeshVolume(vec3 q, vec3 s, float slotF) {
   vec3 sc = max(s, vec3(0.05));
   vec3 u = q / sc;
   float minS = min(sc.x, min(sc.y, sc.z));
   vec3 boxW = abs(u) - vec3(0.96);
   float boxD = length(max(boxW, 0.0)) * minS;
-  vec3 uvw = clamp(u * 0.5 + 0.5, vec3(0.015), vec3(0.985));
+  vec3 uvw = clamp(u * 0.5 + 0.5, vec3(0.008), vec3(0.992));
   float slot = clamp(floor(slotF + 0.5), 0.0, 3.0);
   vec3 tc = vec3(uvw.x, uvw.y, (slot + uvw.z) * 0.25);
   float dNorm = texture(uMeshSdf, tc).r;
