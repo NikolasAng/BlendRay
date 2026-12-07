@@ -1705,6 +1705,221 @@ SPECS = [
 ]
 
 
+# ---------------------------------------------------------------------------
+# Articulated Hand Schematics Builder (20 Poses & Styles -> Characters)
+# ---------------------------------------------------------------------------
+def _capsule_between(name, p0, p1, radius, col, *, typ="capsule", k=0.04, roughness=0.45,
+                     metallic=0.0, sss=0.0, clearcoat=0.0, transmission=0.0, ior=1.45,
+                     emission=0.0, emissiveCol="#ffaa44", procMat="none", edgeWear=0.0, rnd=0.0):
+    dx, dy, dz = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+    dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if dist < 1e-4:
+        dx, dy, dz, dist = 0.0, 1.0, 0.0, 0.02
+    ux, uy, uz = dx / dist, dy / dist, dz / dist
+    rz = math.degrees(math.asin(max(-1.0, min(1.0, ux))))
+    rx = math.degrees(math.atan2(-uz, uy))
+    mid = [round((p0[0] + p1[0]) * 0.5, 4),
+           round((p0[1] + p1[1]) * 0.5, 4),
+           round((p0[2] + p1[2]) * 0.5, 4)]
+    half_h = max(0.015, dist * 0.5)
+    sz = [round(radius, 4), round(half_h, 4), round(radius, 4)]
+    return S(
+        name, typ, mid, sz, col,
+        rot=[round(rx, 2), 0.0, round(rz, 2)],
+        k=k, rnd=rnd, roughness=roughness, metallic=metallic, sss=sss,
+        clearcoat=clearcoat, transmission=transmission, ior=ior,
+        emission=emission, emissiveCol=emissiveCol, procMat=procMat, edgeWear=edgeWear,
+    )
+
+
+def build_hand(p):
+    """Build an articulated multi-stroke SDF hand with true 3D finger kinematics."""
+    style = p.get("style", "human")
+    col = p.get("c1", "#e6b496")
+    acc = p.get("c2", "#c89678")
+    glow = p.get("glow", "#42d8ff")
+    curl = p.get("curl", [0.08, 0.08, 0.08, 0.10, 0.12])  # [thumb, index, middle, ring, pinky]
+    splay = p.get("splay", [-12.0, -4.0, 4.0, 12.0])      # Z-spread deg for [index, middle, ring, pinky]
+    thumb_pose = p.get("thumb_pose", "out")               # out, up, tucked, pinch, ok, across
+    four_finger = (style == "cartoon")
+
+    # Material defaults per style
+    rough = p.get("rough", 0.44)
+    met = p.get("met", 0.0)
+    sss = p.get("sss", 0.35 if style == "human" else 0.0)
+    coat = p.get("coat", 0.12 if style == "human" else 0.0)
+    trans = p.get("trans", 0.0)
+    em = p.get("em", 0.0)
+    pmat = p.get("procMat", "none")
+    wear = p.get("wear", 0.0)
+    seg_k = 0.045 if style in ("human", "cartoon", "claw", "stone", "arcane") else 0.015
+    thick = 1.24 if style in ("cartoon", "power_fist") else (0.72 if style == "skeleton" else 1.0)
+
+    kw = dict(roughness=rough, metallic=met, sss=sss, clearcoat=coat,
+              transmission=trans, emission=em, emissiveCol=glow, procMat=pmat, edgeWear=wear)
+
+    shapes = []
+
+    # 1) Wrist / Forearm cuff
+    if style == "skeleton":
+        shapes.append(S("Radius Bone", "capsule", [-0.075, -0.78, 0.0], [0.032, 0.16, 0.032], col, k=0.02, **kw))
+        shapes.append(S("Ulna Bone", "capsule", [0.075, -0.78, 0.0], [0.028, 0.16, 0.028], col, k=0.02, **kw))
+        shapes.append(S("Carpal Cluster", "ellipsoid", [0.0, -0.56, 0.0], [0.16, 0.08, 0.085], col, k=0.03, **kw))
+    elif style in ("gauntlet", "power_fist"):
+        shapes.append(S("Gauntlet Cuff", "cylinder", [0.0, -0.76, 0.0], [0.22 * thick, 0.22, 0.22 * thick], acc, taper=-0.16, k=0.02, **kw))
+        shapes.append(S("Cuff Rim", "torus", [0.0, -0.94, 0.0], [0.24 * thick, 0.026, 0.026], col, roughness=0.24, metallic=0.9))
+    elif style == "cartoon":
+        shapes.append(S("Glove Wrist", "cylinder", [0.0, -0.74, 0.0], [0.20, 0.18, 0.20], col, k=0.04, **kw))
+        shapes.append(S("Glove Cuff Ring", "torus", [0.0, -0.88, 0.0], [0.23, 0.048, 0.048], acc, k=0.03, roughness=0.4))
+    elif style == "stone":
+        shapes.append(S("Marble Wrist", "cylinder", [0.0, -0.74, 0.0], [0.16, 0.18, 0.14], col, k=0.04, **kw))
+        shapes.append(S("Statue Plinth", "box", [0.0, -0.93, 0.0], [0.28, 0.055, 0.24], acc, rnd=0.015, roughness=0.72, procMat="stone"))
+    else:
+        shapes.append(S("Wrist", "cylinder", [0.0, -0.76, 0.0], [0.145 * thick, 0.20, 0.115 * thick], col, k=0.05, **kw))
+        if style in ("robot", "wooden"):
+            shapes.append(S("Wrist Joint Ring", "torus", [0.0, -0.58, 0.0], [0.155, 0.024, 0.024], acc, roughness=0.30, metallic=0.8 if style == "robot" else 0.1))
+
+    # 2) Palm core + Thenar thumb pad + Knuckle arch
+    palm_w = 0.225 * thick
+    palm_h = 0.245 * (1.06 if style == "power_fist" else 1.0)
+    palm_d = 0.075 * thick
+    shapes.append(S("Palm Core", "box", [0.0, -0.32, 0.0], [palm_w, palm_h, palm_d], col, rnd=0.055, k=seg_k, **kw))
+    shapes.append(S("Thenar Pad", "ellipsoid", [-0.14 * thick, -0.40, 0.045 * thick], [0.105 * thick, 0.135, 0.075 * thick], col, rot=[0, 0, 14], k=seg_k + 0.01, **kw))
+    shapes.append(S("Knuckle Bridge", "capsule", [0.0, -0.06, 0.0], [0.062 * thick, 0.185 * thick, 0.062 * thick], col, rot=[0, 0, 90], k=seg_k, **kw))
+
+    # Style-specific palm accents
+    if style == "robot":
+        shapes.append(S("Palm Emitter Core", "sphere", [0.0, -0.30, 0.075], [0.068, 0.068, 0.068], glow, roughness=0.1, emission=4.2, emissiveCol=glow))
+        shapes.append(S("Palm Emitter Ring", "torus", [0.0, -0.30, 0.078], [0.088, 0.015, 0.015], acc, rot=[90, 0, 0], roughness=0.25, metallic=0.9))
+    elif style in ("gauntlet", "power_fist"):
+        shapes.append(S("Backplate Armor", "box", [0.0, -0.30, -0.072 * thick], [palm_w * 0.94, palm_h * 0.88, 0.032], acc, rnd=0.02, k=0.01, **kw))
+        shapes.append(S("Knuckle Guard", "box", [0.0, -0.04, -0.078 * thick], [palm_w * 1.04, 0.045, 0.042], acc, rnd=0.015, k=0.01, **kw))
+    elif style == "cartoon":
+        for gx in (-0.08, 0.0, 0.08):
+            shapes.append(S(f"Glove Seam {gx:+.2f}", "capsule", [gx, -0.30, -0.095], [0.014, 0.11, 0.014], "#22252c", roughness=0.5))
+    elif style == "arcane":
+        shapes.append(S("Arcane Core Orb", "sphere", [0.0, -0.26, 0.02], [0.09, 0.09, 0.09], glow, roughness=0.08, emission=3.6, emissiveCol=glow))
+
+    # 3) Articulated Fingers (Index, Middle, Ring, Pinky — or 3 fingers for Cartoon)
+    if four_finger:
+        f_specs = [
+            ("Index",  -0.145, -0.04, 0.21, 0.18, 0.056, curl[1], splay[0]),
+            ("Middle",  0.000, -0.02, 0.23, 0.19, 0.058, curl[2], 0.0),
+            ("Pinky",   0.145, -0.05, 0.19, 0.16, 0.054, curl[4], splay[3]),
+        ]
+    else:
+        f_specs = [
+            ("Index",  -0.165 * thick, -0.04, 0.215, 0.185, 0.044 * thick, curl[1], splay[0]),
+            ("Middle", -0.052 * thick, -0.02, 0.240, 0.205, 0.046 * thick, curl[2], splay[1]),
+            ("Ring",    0.060 * thick, -0.04, 0.220, 0.185, 0.043 * thick, curl[3], splay[2]),
+            ("Pinky",   0.165 * thick, -0.08, 0.175, 0.150, 0.037 * thick, curl[4], splay[3]),
+        ]
+
+    for fname, kx, ky, l1, l2, rad, cval, sp_deg in f_specs:
+        # Curl angles: proximal bends 0..95 deg forward (+Z), distal bends additional 0..85 deg
+        a1 = math.radians(cval * 94.0)
+        a2 = math.radians(cval * 176.0)
+        sp = math.radians(sp_deg)
+
+        p0 = [kx, ky, 0.0]
+        # Proximal direction: tilted in XY by splay, pitched forward toward +Z by a1
+        d1x = math.sin(sp) * math.cos(a1)
+        d1y = math.cos(sp) * math.cos(a1)
+        d1z = math.sin(a1)
+        p1 = [p0[0] + d1x * l1, p0[1] + d1y * l1, p0[2] + d1z * l1]
+
+        d2x = math.sin(sp) * math.cos(a2)
+        d2y = math.cos(sp) * math.cos(a2)
+        d2z = math.sin(a2)
+        p2 = [p1[0] + d2x * l2, p1[1] + d2y * l2, p1[2] + d2z * l2]
+
+        shapes.append(_capsule_between(f"{fname} Proximal", p0, p1, rad, col, k=seg_k, **kw))
+        shapes.append(_capsule_between(f"{fname} Distal", p1, p2, rad * 0.88, col, k=seg_k, **kw))
+
+        if style in ("wooden", "robot", "skeleton"):
+            shapes.append(S(f"{fname} Joint", "sphere", [round(p1[0], 4), round(p1[1], 4), round(p1[2], 4)],
+                            [round(rad * 1.08, 4)] * 3, acc, roughness=0.35, metallic=0.8 if style == "robot" else 0.05))
+        elif style == "claw":
+            claw_tip = [p2[0] + d2x * 0.11, p2[1] + d2y * 0.11, p2[2] + d2z * 0.11 + 0.03]
+            shapes.append(_capsule_between(f"{fname} Claw", p2, claw_tip, rad * 0.72, acc, typ="cone", k=0.01, roughness=0.25))
+
+    # 4) Articulated Thumb
+    t0 = [-0.215 * thick, -0.40, 0.045 * thick]
+    t_rad = 0.053 * thick
+    if thumb_pose == "up":
+        t1 = [-0.28 * thick, -0.18, 0.06]
+        t2 = [-0.29 * thick,  0.08, 0.06]
+    elif thumb_pose == "tucked":
+        t1 = [-0.18 * thick, -0.24, 0.16]
+        t2 = [ 0.04 * thick, -0.18, 0.21]
+    elif thumb_pose == "across":
+        t1 = [-0.15 * thick, -0.22, 0.18]
+        t2 = [ 0.09 * thick, -0.14, 0.22]
+    elif thumb_pose in ("ok", "pinch"):
+        t1 = [-0.26 * thick, -0.22, 0.13]
+        t2 = [-0.17 * thick, -0.02, 0.22]
+    else:  # "out" (open / relaxed / claw)
+        tc = curl[0]
+        t1 = [-0.34 * thick, -0.25 + tc * 0.04, 0.07 + tc * 0.08]
+        t2 = [-0.44 * thick + tc * 0.12, -0.09 + tc * 0.02, 0.10 + tc * 0.16]
+
+    shapes.append(_capsule_between("Thumb Proximal", t0, t1, t_rad, col, k=seg_k, **kw))
+    shapes.append(_capsule_between("Thumb Distal", t1, t2, t_rad * 0.88, col, k=seg_k, **kw))
+    if style == "claw":
+        tdx, tdy, tdz = t2[0] - t1[0], t2[1] - t1[1], t2[2] - t1[2]
+        tlen = max(1e-4, math.sqrt(tdx * tdx + tdy * tdy + tdz * tdz))
+        t_tip = [t2[0] + tdx / tlen * 0.10, t2[1] + tdy / tlen * 0.10, t2[2] + tdz / tlen * 0.10]
+        shapes.append(_capsule_between("Thumb Claw", t2, t_tip, t_rad * 0.72, acc, typ="cone", k=0.01, roughness=0.25))
+
+    return shapes
+
+
+HAND_SPECS = [
+    ("Open Palm Hand", 1, "Create an anatomical open palm human hand with gently splayed fingers", build_hand,
+     {"style": "human", "c1": "#e6b496", "c2": "#d49e80", "curl": [0.06, 0.05, 0.05, 0.07, 0.09], "splay": [-14, -4, 5, 15], "thumb_pose": "out"}),
+    ("Clenched Fist", 1, "Create a clenched human fist with tightly curled fingers and tucked thumb", build_hand,
+     {"style": "human", "c1": "#dfa988", "c2": "#c68e6e", "curl": [0.85, 0.96, 0.98, 0.98, 0.96], "splay": [-4, -1, 1, 4], "thumb_pose": "across"}),
+    ("Thumbs Up Hand", 1, "Create a friendly thumbs up hand gesture with curled fingers and upright thumb", build_hand,
+     {"style": "human", "c1": "#e8b89a", "c2": "#d29d7e", "curl": [0.0, 0.95, 0.97, 0.97, 0.95], "splay": [-3, -1, 1, 3], "thumb_pose": "up"}),
+    ("Peace Sign Hand", 1, "Create a peace sign V gesture hand with index and middle fingers raised", build_hand,
+     {"style": "human", "c1": "#e4b292", "c2": "#cf997a", "curl": [0.80, 0.04, 0.04, 0.96, 0.96], "splay": [-16, 12, 4, 8], "thumb_pose": "tucked"}),
+    ("Pointing Index Hand", 1, "Create a pointing human hand with extended index finger and curled fingers", build_hand,
+     {"style": "human", "c1": "#e2ae8e", "c2": "#cb9676", "curl": [0.75, 0.04, 0.96, 0.97, 0.96], "splay": [-4, 0, 2, 5], "thumb_pose": "tucked"}),
+    ("Rock On Hand", 1, "Create a rock on horns gesture hand with raised index and pinky fingers", build_hand,
+     {"style": "human", "c1": "#dba686", "c2": "#c48d6d", "curl": [0.82, 0.04, 0.96, 0.96, 0.05], "splay": [-14, 0, 2, 16], "thumb_pose": "tucked"}),
+    ("OK Gesture Hand", 1, "Create an OK gesture hand with thumb and index touching and three fingers fanned", build_hand,
+     {"style": "human", "c1": "#e6b698", "c2": "#d19d7e", "curl": [0.55, 0.72, 0.08, 0.06, 0.08], "splay": [-6, 2, 12, 22], "thumb_pose": "ok"}),
+    ("Relaxed Sculpting Hand", 1, "Create a natural relaxed human artist reference hand with softly curved fingers", build_hand,
+     {"style": "human", "c1": "#dfb092", "c2": "#c99678", "curl": [0.22, 0.24, 0.30, 0.36, 0.42], "splay": [-8, -2, 4, 10], "thumb_pose": "out"}),
+    ("Grabbing Claw Hand", 1, "Create a tense gripping hand with half-curled fingers poised to hold an orb", build_hand,
+     {"style": "human", "c1": "#d8a484", "c2": "#bf8b6c", "curl": [0.48, 0.56, 0.58, 0.60, 0.62], "splay": [-16, -5, 6, 16], "thumb_pose": "out"}),
+    ("Pinching Hand", 1, "Create a precision pinching hand with thumb and index fingertips meeting", build_hand,
+     {"style": "human", "c1": "#e6b596", "c2": "#d09c7e", "curl": [0.55, 0.70, 0.58, 0.72, 0.80], "splay": [-4, 2, 6, 12], "thumb_pose": "pinch"}),
+    ("Praying Hand", 1, "Create a flat straight praying hand with fingers pressed neatly together", build_hand,
+     {"style": "human", "c1": "#e8baa0", "c2": "#d3a286", "curl": [0.02, 0.02, 0.02, 0.02, 0.02], "splay": [-2, -0.5, 0.5, 2], "thumb_pose": "up"}),
+    ("Cybernetic Robot Hand", 1, "Create a sleek metallic cybernetic robot hand with glowing cyan palm emitter and articulated joints", build_hand,
+     {"style": "robot", "c1": "#cfd6e0", "c2": "#2c3440", "glow": "#42d8ff", "met": 0.88, "rough": 0.24, "curl": [0.16, 0.14, 0.16, 0.20, 0.24], "splay": [-12, -3, 4, 12], "thumb_pose": "out"}),
+    ("Knight Steel Gauntlet", 1, "Create a medieval armored steel knight gauntlet hand with flared cuff and knuckle guard", build_hand,
+     {"style": "gauntlet", "c1": "#8e96a2", "c2": "#505866", "met": 0.90, "rough": 0.30, "wear": 0.30, "curl": [0.35, 0.40, 0.42, 0.45, 0.48], "splay": [-8, -2, 3, 9], "thumb_pose": "out"}),
+    ("Skeleton Bone Hand", 1, "Create an anatomical ivory skeleton bone hand with dual wrist bones and knuckle joints", build_hand,
+     {"style": "skeleton", "c1": "#e8e0cc", "c2": "#d2c8b0", "rough": 0.62, "procMat": "stone", "curl": [0.14, 0.18, 0.20, 0.24, 0.28], "splay": [-14, -4, 5, 15], "thumb_pose": "out"}),
+    ("Cartoon Gloved Hand", 1, "Create a chunky white cartoon gloved hand with four thick fingers and cuffed wrist", build_hand,
+     {"style": "cartoon", "c1": "#f4f4f6", "c2": "#e4e6ec", "rough": 0.38, "curl": [0.08, 0.06, 0.08, 0.08, 0.12], "splay": [-16, 0, 0, 16], "thumb_pose": "out"}),
+    ("Dragon Claw Hand", 1, "Create a dark emerald scaly dragon claw hand with sharp ivory talon fingertips", build_hand,
+     {"style": "claw", "c1": "#2d5c44", "c2": "#e6dec8", "rough": 0.48, "procMat": "stone", "curl": [0.38, 0.48, 0.50, 0.54, 0.58], "splay": [-18, -6, 6, 18], "thumb_pose": "out"}),
+    ("Wooden Mannequin Hand", 1, "Create a poseable oak wooden artist mannequin hand with round ball joints", build_hand,
+     {"style": "wooden", "c1": "#c89662", "c2": "#8f6238", "rough": 0.54, "procMat": "wood", "curl": [0.12, 0.14, 0.18, 0.22, 0.26], "splay": [-11, -3, 4, 11], "thumb_pose": "out"}),
+    ("Marble Statue Hand", 1, "Create a classical carved white marble open statue hand on a stone plinth", build_hand,
+     {"style": "stone", "c1": "#eceae4", "c2": "#c6c2b8", "rough": 0.36, "procMat": "stone", "curl": [0.10, 0.12, 0.16, 0.22, 0.28], "splay": [-12, -3, 4, 12], "thumb_pose": "out"}),
+    ("Arcane Energy Hand", 1, "Create a glowing translucent violet arcane spectral energy hand", build_hand,
+     {"style": "arcane", "c1": "#8c4eff", "c2": "#c088ff", "glow": "#b46eff", "rough": 0.12, "trans": 0.65, "em": 1.6, "curl": [0.24, 0.28, 0.32, 0.38, 0.44], "splay": [-15, -5, 5, 15], "thumb_pose": "out"}),
+    ("Iron Mech Power Fist", 1, "Create a heavy industrial yellow and gunmetal hydraulic exo-suit power fist", build_hand,
+     {"style": "power_fist", "c1": "#e0a828", "c2": "#363c46", "met": 0.78, "rough": 0.34, "wear": 0.35, "curl": [0.85, 0.96, 0.98, 0.98, 0.96], "splay": [-4, -1, 1, 4], "thumb_pose": "across"}),
+]
+
+SPECS.extend(HAND_SPECS)
+
+
 def apply_semantic_structure(name: str, idx: int, shapes: list) -> list:
     """Apply genuine per-object structural variations (proportions, attachments, cutouts, bevels)."""
     lo = name.lower()
@@ -1772,7 +1987,7 @@ def apply_semantic_structure(name: str, idx: int, shapes: list) -> list:
 
 
 def main() -> int:
-    assert len(SPECS) == 450, f"Expected 450 specs, got {len(SPECS)}"
+    assert len(SPECS) == 470, f"Expected 470 specs, got {len(SPECS)}"
     seen = set()
     cat_counts = [0] * len(CATEGORIES)
     out_path = os.path.join(SCRIPT_DIR, "schematics_db.jsonl")
@@ -1785,7 +2000,7 @@ def main() -> int:
         seen.add(name)
         cat_counts[cat_idx] += 1
 
-        raw_shapes = apply_semantic_structure(name, idx, builder(params))
+        raw_shapes = builder(params) if builder is build_hand else apply_semantic_structure(name, idx, builder(params))
         raw_obj = {"group_name": name, "shapes": raw_shapes}
         norm = validate_and_normalize_schematic(json.dumps(raw_obj))
         assert 4 <= len(norm["shapes"]) <= 32, f"{name} bad shape count {len(norm['shapes'])}"
