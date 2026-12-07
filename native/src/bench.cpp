@@ -142,9 +142,7 @@ void buildStress300Scene(SceneState& state) {
   state.G.bounces = 4;
   state.cam = {0.58f, 0.42f, 11.5f, {0.0f, 0.0f, 0.0f}};
   state.selId = state.ops.empty() ? -1 : state.ops[0].id;
-  state.lastSnap = state.ops;
-  state.undoStack.clear();
-  state.redoStack.clear();
+  state.resetHistory("Bench Scene");
   state.sceneDirty = state.renderDirty = true;
 }
 

@@ -663,9 +663,7 @@ bool loadProjectFile(const std::string& path, SceneState& state, TextureBank& te
   }
 
   nextState.nextUid = std::max(nextState.nextUid, maxId + 1);
-  nextState.lastSnap = nextState.ops;
-  nextState.undoStack.clear();
-  nextState.redoStack.clear();
+  nextState.resetHistory("Loaded Project");
   nextState.sceneDirty = nextState.renderDirty = true;
   if (missingMeshes > 0) {
     nextState.statusMsg = "Warning: " + std::to_string(missingMeshes) + " external mesh file(s) missing on disk.";

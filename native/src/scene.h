@@ -234,6 +234,129 @@ struct MaterialClip {
   Vec3 emissiveCol = {1.0f,0.67f,0.27f};
 };
 
+struct HistoryEntry {
+  std::string label;
+  std::vector<Shape> ops;
+  int selId = -1;
+};
+
+inline bool sameVec3(const Vec3& a, const Vec3& b, float eps = 1e-5f) {
+  return std::abs(a.x - b.x) <= eps && std::abs(a.y - b.y) <= eps && std::abs(a.z - b.z) <= eps;
+}
+
+inline bool shapeEquals(const Shape& a, const Shape& b) {
+  if (a.id != b.id || a.name != b.name || a.type != b.type || a.op != b.op ||
+      a.parentId != b.parentId || a.vis != b.vis || a.locked != b.locked) return false;
+  if (!sameVec3(a.pos, b.pos) || !sameVec3(a.size, b.size) || !sameVec3(a.rot, b.rot)) return false;
+  if (std::abs(a.rnd - b.rnd) > 1e-5f || std::abs(a.k - b.k) > 1e-5f) return false;
+  if (!sameVec3(a.col, b.col) || !sameVec3(a.emissiveCol, b.emissiveCol)) return false;
+  if (std::abs(a.roughness - b.roughness) > 1e-5f || std::abs(a.metallic - b.metallic) > 1e-5f ||
+      std::abs(a.emission - b.emission) > 1e-5f || std::abs(a.transmission - b.transmission) > 1e-5f ||
+      std::abs(a.ior - b.ior) > 1e-5f || std::abs(a.sss - b.sss) > 1e-5f ||
+      std::abs(a.clearcoat - b.clearcoat) > 1e-5f) return false;
+  if (a.mirror[0] != b.mirror[0] || a.mirror[1] != b.mirror[1] || a.mirror[2] != b.mirror[2]) return false;
+  if (std::abs(a.shell - b.shell) > 1e-5f || std::abs(a.hole - b.hole) > 1e-5f || a.chamfer != b.chamfer ||
+      std::abs(a.twist - b.twist) > 1e-5f || std::abs(a.bend - b.bend) > 1e-5f || std::abs(a.taper - b.taper) > 1e-5f) return false;
+  if (a.arrayMode != b.arrayMode || a.arrayCount != b.arrayCount || std::abs(a.arraySpacing - b.arraySpacing) > 1e-5f) return false;
+  if (a.curveCount != b.curveCount || a.curve2D != b.curve2D) return false;
+  for (int i = 0; i < 8; i++) {
+    if (!sameVec3(a.cp[i], b.cp[i]) || std::abs(a.cr[i] - b.cr[i]) > 1e-5f) return false;
+  }
+  if (std::abs(a.spherePower - b.spherePower) > 1e-5f ||
+      std::abs(a.trapTopWidth - b.trapTopWidth) > 1e-5f ||
+      std::abs(a.trapTopOffset - b.trapTopOffset) > 1e-5f) return false;
+  if (a.textStr != b.textStr || a.fontIdx != b.fontIdx || a.imgSlot != b.imgSlot || a.useImgCol != b.useImgCol ||
+      a.decSlot != b.decSlot || a.decMode != b.decMode || std::abs(a.decTile - b.decTile) > 1e-5f ||
+      std::abs(a.decAlpha - b.decAlpha) > 1e-5f) return false;
+  if (a.procMat != b.procMat || std::abs(a.procScale - b.procScale) > 1e-5f ||
+      std::abs(a.edgeWear - b.edgeWear) > 1e-5f || std::abs(a.sheen - b.sheen) > 1e-5f) return false;
+  return true;
+}
+
+inline bool opsEqual(const std::vector<Shape>& a, const std::vector<Shape>& b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); i++) if (!shapeEquals(a[i], b[i])) return false;
+  return true;
+}
+
+inline std::string describeSceneDiff(const std::vector<Shape>& prev, const std::vector<Shape>& next) {
+  if (next.empty() && !prev.empty()) return "Clear Scene";
+  auto findById = [](const std::vector<Shape>& v, int id) -> const Shape* {
+    for (const auto& s : v) if (s.id == id) return &s;
+    return nullptr;
+  };
+  std::vector<const Shape*> added, removed;
+  for (const auto& s : next) if (!findById(prev, s.id)) added.push_back(&s);
+  for (const auto& s : prev) if (!findById(next, s.id)) removed.push_back(&s);
+
+  if (!added.empty() && removed.empty()) {
+    if (added.size() == 1) return "Add " + added[0]->name;
+    for (const Shape* a : added) {
+      if (a->type == SHAPE_GROUP) {
+        return "Add " + a->name + " (+" + std::to_string((int)added.size() - 1) + ")";
+      }
+    }
+    return "Add " + std::to_string((int)added.size()) + " strokes";
+  }
+  if (!removed.empty() && added.empty()) {
+    if (removed.size() == 1) return "Delete " + removed[0]->name;
+    return "Delete " + std::to_string((int)removed.size()) + " strokes";
+  }
+  if (!added.empty() && !removed.empty()) {
+    return "Replace " + std::to_string((int)removed.size()) + " -> " + std::to_string((int)added.size());
+  }
+
+  // Same IDs: check if order changed
+  bool reordered = false;
+  for (size_t i = 0; i < next.size(); i++) {
+    if (next[i].id != prev[i].id) { reordered = true; break; }
+  }
+  int changedCount = 0;
+  const Shape* prevOne = nullptr;
+  const Shape* nextOne = nullptr;
+  int resizedCount = 0;
+  for (const auto& ns : next) {
+    const Shape* ps = findById(prev, ns.id);
+    if (ps && !shapeEquals(*ps, ns)) {
+      changedCount++;
+      prevOne = ps;
+      nextOne = &ns;
+      if (!sameVec3(ps->size, ns.size) || !sameVec3(ps->pos, ns.pos)) resizedCount++;
+    }
+  }
+  if (changedCount == 0 && reordered) return "Reorder Strokes";
+  if (changedCount > 1) {
+    if (resizedCount == changedCount) return "Resize Group (" + std::to_string(changedCount) + " strokes)";
+    return "Edit " + std::to_string(changedCount) + " strokes";
+  }
+  if (changedCount == 1 && prevOne && nextOne) {
+    const std::string& nm = nextOne->name;
+    if (prevOne->name != nextOne->name) return "Rename \"" + prevOne->name + "\" -> \"" + nm + "\"";
+    if (prevOne->vis != nextOne->vis) return std::string(nextOne->vis ? "Show " : "Hide ") + nm;
+    if (prevOne->parentId != nextOne->parentId) return "Reparent " + nm;
+    if (prevOne->op != nextOne->op) return "CSG Op " + nm;
+    if (!sameVec3(prevOne->pos, nextOne->pos) && sameVec3(prevOne->size, nextOne->size) && sameVec3(prevOne->rot, nextOne->rot))
+      return "Move " + nm;
+    if (!sameVec3(prevOne->size, nextOne->size)) return "Resize " + nm;
+    if (!sameVec3(prevOne->rot, nextOne->rot)) return "Rotate " + nm;
+    bool curveChg = (prevOne->curveCount != nextOne->curveCount || prevOne->curve2D != nextOne->curve2D);
+    for (int i = 0; i < 8 && !curveChg; i++)
+      if (!sameVec3(prevOne->cp[i], nextOne->cp[i]) || std::abs(prevOne->cr[i] - nextOne->cr[i]) > 1e-5f) curveChg = true;
+    if (curveChg) return "Edit Curve " + nm;
+    if (!sameVec3(prevOne->col, nextOne->col) ||
+        std::abs(prevOne->roughness - nextOne->roughness) > 1e-5f ||
+        std::abs(prevOne->metallic - nextOne->metallic) > 1e-5f ||
+        std::abs(prevOne->emission - nextOne->emission) > 1e-5f ||
+        std::abs(prevOne->transmission - nextOne->transmission) > 1e-5f ||
+        std::abs(prevOne->sss - nextOne->sss) > 1e-5f ||
+        std::abs(prevOne->clearcoat - nextOne->clearcoat) > 1e-5f ||
+        prevOne->procMat != nextOne->procMat || prevOne->decSlot != nextOne->decSlot)
+      return "Material " + nm;
+    return "Modify " + nm;
+  }
+  return "Edit Scene";
+}
+
 struct SceneState {
   std::vector<Shape> ops;
   int selId = -1;
@@ -250,9 +373,9 @@ struct SceneState {
   TransformClip clipboard;
   MaterialClip matClipboard;
 
-  // History
-  std::vector<std::vector<Shape>> undoStack;
-  std::vector<std::vector<Shape>> redoStack;
+  // History timeline (current state is history[historyIdx])
+  std::vector<HistoryEntry> history;
+  int historyIdx = -1;
   std::vector<Shape> lastSnap;
 
   bool sceneDirty = true;
@@ -277,33 +400,53 @@ struct SceneState {
     return -1;
   }
 
-  void commitUndo() {
-    undoStack.push_back(lastSnap);
-    if (undoStack.size() > 50) undoStack.erase(undoStack.begin());
-    redoStack.clear();
+  bool canUndo() const { return historyIdx > 0; }
+  bool canRedo() const { return historyIdx >= 0 && historyIdx + 1 < (int)history.size(); }
+
+  void resetHistory(const std::string& initLabel = "Initial Scene") {
+    history.clear();
+    history.push_back({initLabel, ops, selId});
+    historyIdx = 0;
     lastSnap = ops;
+  }
+
+  void commitUndo(const std::string& customLabel = "") {
+    if (history.empty()) {
+      history.push_back({"Initial Scene", lastSnap, selId});
+      historyIdx = 0;
+    }
+    if (opsEqual(lastSnap, ops)) return;
+    std::string lbl = customLabel.empty() ? describeSceneDiff(lastSnap, ops) : customLabel;
+    if (historyIdx + 1 < (int)history.size()) {
+      history.erase(history.begin() + historyIdx + 1, history.end());
+    }
+    history.push_back({lbl, ops, selId});
+    constexpr size_t MAX_HIST = 100;
+    if (history.size() > MAX_HIST) {
+      history.erase(history.begin());
+    }
+    historyIdx = (int)history.size() - 1;
+    lastSnap = ops;
+  }
+
+  bool jumpToHistory(int targetIdx) {
+    if (targetIdx < 0 || targetIdx >= (int)history.size() || targetIdx == historyIdx) return false;
+    historyIdx = targetIdx;
+    ops = history[historyIdx].ops;
+    selId = history[historyIdx].selId;
+    lastSnap = ops;
+    if (!selected() && !ops.empty()) selId = ops[0].id;
+    sceneDirty = renderDirty = true;
+    statusMsg = "History: " + history[historyIdx].label;
+    return true;
   }
 
   bool undo() {
-    if (undoStack.empty()) return false;
-    redoStack.push_back(lastSnap);
-    ops = undoStack.back();
-    undoStack.pop_back();
-    lastSnap = ops;
-    if (!selected() && !ops.empty()) selId = ops[0].id;
-    sceneDirty = renderDirty = true;
-    return true;
+    return canUndo() ? jumpToHistory(historyIdx - 1) : false;
   }
 
   bool redo() {
-    if (redoStack.empty()) return false;
-    undoStack.push_back(lastSnap);
-    ops = redoStack.back();
-    redoStack.pop_back();
-    lastSnap = ops;
-    if (!selected() && !ops.empty()) selId = ops[0].id;
-    sceneDirty = renderDirty = true;
-    return true;
+    return canRedo() ? jumpToHistory(historyIdx + 1) : false;
   }
 
   static Vec3 hexCol(uint32_t hex) {
@@ -342,7 +485,7 @@ struct SceneState {
     G.sunI = 3.4f; G.az = 35.0f; G.el = 48.0f; G.sky = 0.95f;
     cam = {0.38f, 0.14f, 4.5f, {0.0f, 0.15f, 0.0f}};
     selId = ops[0].id;
-    lastSnap = ops; undoStack.clear(); redoStack.clear();
+    resetHistory("Preset: Bug");
     sceneDirty = renderDirty = true;
   }
 
@@ -357,7 +500,7 @@ struct SceneState {
     G.groundMode = 1;
     cam = {0.78f, 0.34f, 5.2f, {0,0,0}};
     selId = ops[0].id;
-    lastSnap = ops; undoStack.clear(); redoStack.clear();
+    resetHistory("Preset: Cube");
     sceneDirty = renderDirty = true;
   }
 
@@ -371,7 +514,7 @@ struct SceneState {
     G.groundMode = 3;
     cam = {0.65f, 0.30f, 5.0f, {0,-0.1f,0}};
     selId = ops[0].id;
-    lastSnap = ops; undoStack.clear(); redoStack.clear();
+    resetHistory("Preset: Glass");
     sceneDirty = renderDirty = true;
   }
 
@@ -390,7 +533,7 @@ struct SceneState {
     G.groundMode = 1;
     cam = {0.48f, 0.24f, 5.8f, {0,0.1f,0}};
     selId = ops[0].id;
-    lastSnap = ops; undoStack.clear(); redoStack.clear();
+    resetHistory("Preset: Arch");
     sceneDirty = renderDirty = true;
   }
 
@@ -415,7 +558,7 @@ struct SceneState {
     G.groundColor = hexCol(0x1f232b);
     cam = {0.58f, 0.36f, 5.4f, {0, 0.0f, 0}};
     selId = ops[0].id;
-    lastSnap = ops; undoStack.clear(); redoStack.clear();
+    resetHistory("Preset: Tokamak");
     sceneDirty = renderDirty = true;
   }
 };

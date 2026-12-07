@@ -60,6 +60,15 @@ struct UiContext {
   Vec3 groupAxisScaleUi = {1.0f, 1.0f, 1.0f};
   int groupPanelScaleId = -1;
 
+  // Inline rename state (Groups, Shapes/Strokes, Imported Meshes)
+  int renameTargetId = -1;
+  bool renameTargetIsMesh = false;
+  bool renameFocusPending = false;
+  char renameBuf[96] = {};
+
+  // Floating History Window toggle (in addition to docked History in Scene panel)
+  bool showHistoryWindow = false;
+
   // Drag & Drop stroke from toolbar to 3D viewport
   int draggingStrokeType = -1;
 

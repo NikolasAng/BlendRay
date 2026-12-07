@@ -315,7 +315,7 @@ static void requestSceneTransition(UiContext& ui, SceneState& state, TextureBank
   if (action == 1) {
     state.ops.clear(); state.selId = -1; state.nextUid = 1;
     clearImportedMeshesWithGpu(state, renderer);
-    state.lastSnap.clear(); state.undoStack.clear(); state.redoStack.clear();
+    state.resetHistory("New Project");
     ui.currentProjectPath.clear();
     state.projectDirty = false; ui.autosaveDirty = false; ui.suppressDirtyMark = true;
     if (renderer) renderer->resetAccum();
@@ -537,10 +537,90 @@ static void focusCameraOnShape(SceneState& state, const Shape* s) {
   state.renderDirty = true;
 }
 
-static void drawShapeContextItems(SceneState& state, TextureBank& texBank, int idx) {
+static void beginInlineRename(UiContext& ui, int id, const std::string& curName, bool isMesh = false) {
+  ui.renameTargetId = id;
+  ui.renameTargetIsMesh = isMesh;
+  ui.renameFocusPending = true;
+  std::snprintf(ui.renameBuf, sizeof(ui.renameBuf), "%s", curName.c_str());
+}
+
+static void commitInlineRename(UiContext& ui, SceneState& state) {
+  if (ui.renameTargetId < 0) return;
+  std::string nextName = ui.renameBuf;
+  while (!nextName.empty() && (nextName.front() == ' ' || nextName.front() == '\t')) nextName.erase(nextName.begin());
+  while (!nextName.empty() && (nextName.back() == ' ' || nextName.back() == '\t')) nextName.pop_back();
+  if (!nextName.empty()) {
+    if (ui.renameTargetIsMesh) {
+      for (auto& m : state.importedMeshes) {
+        if (m.id == ui.renameTargetId && m.name != nextName) {
+          m.name = nextName;
+          state.projectDirty = true;
+          state.statusMsg = "Renamed mesh to \"" + nextName + "\".";
+          break;
+        }
+      }
+    } else {
+      for (auto& s : state.ops) {
+        if (s.id == ui.renameTargetId && s.name != nextName) {
+          std::string oldName = s.name;
+          s.name = nextName;
+          state.commitUndo("Rename \"" + oldName + "\" -> \"" + nextName + "\"");
+          state.projectDirty = true;
+          state.statusMsg = "Renamed \"" + oldName + "\" to \"" + nextName + "\".";
+          break;
+        }
+      }
+    }
+  }
+  ui.renameTargetId = -1;
+  ui.renameTargetIsMesh = false;
+  ui.renameFocusPending = false;
+}
+
+static void drawHistoryList(UiContext& ui, SceneState& state, float height) {
+  if (state.history.empty()) state.resetHistory("Initial Scene");
+  if (ImGui::SmallButton("Undo")) {
+    if (state.undo()) { state.projectDirty = true; ui.autosaveDirty = true; }
+  }
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("Undo (Ctrl+Z)");
+  ImGui::SameLine(0, 4);
+  if (ImGui::SmallButton("Redo")) {
+    if (state.redo()) { state.projectDirty = true; ui.autosaveDirty = true; }
+  }
+  if (ImGui::IsItemHovered()) ImGui::SetTooltip("Redo (Ctrl+Y)");
+  ImGui::SameLine(0, 6);
+  ImGui::TextDisabled("%d/%d", state.historyIdx + 1, (int)state.history.size());
+
+  ImGui::BeginChild("##hist_list", ImVec2(0, height), true);
+  for (int i = 0; i < (int)state.history.size(); i++) {
+    bool isCur = (i == state.historyIdx);
+    bool isFuture = (i > state.historyIdx);
+    if (isCur) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.96f, 0.72f, 0.34f, 1.0f));
+    else if (isFuture) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.55f, 0.58f, 0.64f, 0.75f));
+
+    char hlbl[160];
+    std::snprintf(hlbl, sizeof(hlbl), "%s%02d  %s##hist_%d", isCur ? "> " : "  ", i, state.history[i].label.c_str(), i);
+    if (ImGui::Selectable(hlbl, isCur)) {
+      if (state.jumpToHistory(i)) {
+        state.projectDirty = true;
+        ui.autosaveDirty = true;
+      }
+    }
+    if (isCur || isFuture) ImGui::PopStyleColor();
+  }
+  ImGui::EndChild();
+}
+
+static void drawShapeContextItems(UiContext& ui, SceneState& state, TextureBank& texBank, int idx) {
   if (idx < 0 || idx >= (int)state.ops.size()) return;
   Shape* o = &state.ops[idx];
   state.selId = o->id;
+
+  if (ImGui::MenuItem("Rename", "F2")) {
+    beginInlineRename(ui, o->id, o->name, false);
+    return;
+  }
+  ImGui::Separator();
 
   if (ImGui::BeginMenu("CSG Operation")) {
     for (int op = 0; op < 4; op++) {
@@ -1272,8 +1352,12 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Edit")) {
-      if (ImGui::MenuItem("Undo", "Ctrl+Z", false, !state.undoStack.empty())) state.undo();
-      if (ImGui::MenuItem("Redo", "Ctrl+Y", false, !state.redoStack.empty())) state.redo();
+      if (ImGui::MenuItem("Undo", "Ctrl+Z", false, state.canUndo())) { if (state.undo()) { state.projectDirty = true; ui.autosaveDirty = true; } }
+      if (ImGui::MenuItem("Redo", "Ctrl+Y", false, state.canRedo())) { if (state.redo()) { state.projectDirty = true; ui.autosaveDirty = true; } }
+      if (ImGui::MenuItem("Rename Selected", "F2", false, state.selected() != nullptr || state.selectedMesh() != nullptr)) {
+        if (Shape* s = state.selected()) beginInlineRename(ui, s->id, s->name, false);
+        else if (ImportedMesh* m = state.selectedMesh()) beginInlineRename(ui, m->id, m->name, true);
+      }
       ImGui::Separator();
       if (ImGui::MenuItem("Add Group")) addNewShape(state, SHAPE_GROUP);
       char addSchemLbl[64];
@@ -1301,6 +1385,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
     }
     if (ImGui::BeginMenu("View")) {
       if (ImGui::MenuItem("Toggle Studio Panels", "Tab", ui.showInspector)) { ui.showInspector = !ui.showInspector; state.renderDirty = true; }
+      if (ImGui::MenuItem("History Window", nullptr, ui.showHistoryWindow)) { ui.showHistoryWindow = !ui.showHistoryWindow; }
       if (ImGui::MenuItem("Toggle Ortho / Persp", "O", state.G.ortho)) { state.G.ortho = !state.G.ortho; state.renderDirty = true; }
       if (ImGui::MenuItem("Settings...")) ui.showSettings = true;
       if (ImGui::MenuItem("Switch Dark / Light Theme")) { state.G.darkTheme = !state.G.darkTheme; applyRayFieldTheme(state.G.darkTheme); }
@@ -1370,21 +1455,45 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
     ImGui::TextDisabled("Objects / Groups");
     ImGui::SameLine(sceneW - 38.0f);
     if (iconButton(texBank, "##addgrp", 8, 14, false, "New Group")) addNewShape(state, SHAPE_GROUP);
-    ImGui::BeginChild("##grps", ImVec2(0, 88), true);
+    ImGui::BeginChild("##grps", ImVec2(0, 82.0f * ui.uiScale), true);
     for (int i = 0; i < (int)state.ops.size(); i++) {
       if (state.ops[i].type != SHAPE_GROUP) continue;
-      bool isSel = (state.ops[i].id == state.selId);
-      ImGui::PushID(state.ops[i].id);
+      Shape& g = state.ops[i];
+      bool isSel = (g.id == state.selId);
+      ImGui::PushID(g.id);
       drawMiniIcon(texBank, 8, 14, ImVec4(0.92f, 0.65f, 0.32f, 1.0f));
       ImGui::SameLine(0, 4);
-      if (ImGui::Selectable(state.ops[i].name.c_str(), isSel)) { state.selId = state.ops[i].id; state.selMeshId = -1; }
+      if (!ui.renameTargetIsMesh && ui.renameTargetId == g.id) {
+        ImGui::SetNextItemWidth(-1);
+        if (ui.renameFocusPending) { ImGui::SetKeyboardFocusHere(); ui.renameFocusPending = false; }
+        bool enter = ImGui::InputText("##ren_grp", ui.renameBuf, sizeof(ui.renameBuf),
+                                      ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+          ui.renameTargetId = -1;
+        } else if (enter || (!ImGui::IsItemActive() && ImGui::IsItemDeactivated())) {
+          commitInlineRename(ui, state);
+        }
+      } else {
+        if (ImGui::Selectable(g.name.c_str(), isSel, ImGuiSelectableFlags_AllowDoubleClick)) {
+          state.selId = g.id; state.selMeshId = -1;
+          if (ImGui::IsMouseDoubleClicked(0)) beginInlineRename(ui, g.id, g.name, false);
+        }
+        if (ImGui::BeginPopupContextItem("##grp_ctx")) {
+          drawShapeContextItems(ui, state, texBank, i);
+          ImGui::EndPopup();
+          ImGui::PopID();
+          break;
+        }
+      }
       ImGui::PopID();
     }
     ImGui::EndChild();
 
     // Strokes section (000, 001, ... with Eye + mini primitive icon + [sub]/[int]/[pnt])
+    const float histReserveH = 175.0f * ui.uiScale;
+    const float meshReserveH = state.importedMeshes.empty() ? 0.0f : 115.0f * ui.uiScale;
     ImGui::TextDisabled("Strokes (%d)", (int)state.ops.size());
-    ImGui::BeginChild("##strokes", ImVec2(0, state.importedMeshes.empty() ? 0.0f : -130.0f * ui.uiScale), true);
+    ImGui::BeginChild("##strokes", ImVec2(0, -(histReserveH + meshReserveH)), true);
     for (int i = 0; i < (int)state.ops.size(); i++) {
       Shape& s = state.ops[i];
       ImGui::PushID(s.id);
@@ -1395,15 +1504,30 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       ImGui::SameLine(0, 4);
       drawMiniIcon(texBank, shapeToIcon(s.type), 14, ImVec4(s.col.x * 0.7f + 0.3f, s.col.y * 0.7f + 0.3f, s.col.z * 0.7f + 0.3f, 1.0f));
       ImGui::SameLine(0, 4);
-      char lbl[96];
-      std::snprintf(lbl, sizeof(lbl), "%03d %s %s", i, s.name.c_str(), s.type == SHAPE_GROUP ? "" : CSG_SHORT[s.op]);
-      if (ImGui::Selectable(lbl, s.id == state.selId)) { state.selId = s.id; state.selMeshId = -1; }
-      if (ImGui::BeginPopupContextItem("##row_ctx")) {
-        drawShapeContextItems(state, texBank, i);
-        ImGui::EndPopup();
-        if (s.parentId >= 0) ImGui::Unindent(10.0f);
-        ImGui::PopID();
-        break;
+      if (!ui.renameTargetIsMesh && ui.renameTargetId == s.id) {
+        ImGui::SetNextItemWidth(-1);
+        if (ui.renameFocusPending) { ImGui::SetKeyboardFocusHere(); ui.renameFocusPending = false; }
+        bool enter = ImGui::InputText("##ren_stk", ui.renameBuf, sizeof(ui.renameBuf),
+                                      ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+          ui.renameTargetId = -1;
+        } else if (enter || (!ImGui::IsItemActive() && ImGui::IsItemDeactivated())) {
+          commitInlineRename(ui, state);
+        }
+      } else {
+        char lbl[96];
+        std::snprintf(lbl, sizeof(lbl), "%03d %s %s", i, s.name.c_str(), s.type == SHAPE_GROUP ? "" : CSG_SHORT[s.op]);
+        if (ImGui::Selectable(lbl, s.id == state.selId, ImGuiSelectableFlags_AllowDoubleClick)) {
+          state.selId = s.id; state.selMeshId = -1;
+          if (ImGui::IsMouseDoubleClicked(0)) beginInlineRename(ui, s.id, s.name, false);
+        }
+        if (ImGui::BeginPopupContextItem("##row_ctx")) {
+          drawShapeContextItems(ui, state, texBank, i);
+          ImGui::EndPopup();
+          if (s.parentId >= 0) ImGui::Unindent(10.0f);
+          ImGui::PopID();
+          break;
+        }
       }
       if (s.parentId >= 0) ImGui::Unindent(10.0f);
       ImGui::PopID();
@@ -1412,7 +1536,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
 
     if (!state.importedMeshes.empty()) {
       ImGui::TextDisabled("Imported Meshes (%d)", (int)state.importedMeshes.size());
-      ImGui::BeginChild("##imported_meshes", ImVec2(0, 0), true);
+      ImGui::BeginChild("##imported_meshes", ImVec2(0, -histReserveH), true);
       int deleteIdx = -1;
       for (int i = 0; i < (int)state.importedMeshes.size(); i++) {
         ImportedMesh& m = state.importedMeshes[i];
@@ -1437,13 +1561,26 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove Imported Mesh");
         ImGui::SameLine(0, 4);
-        std::string mlbl = m.missingAsset ? (m.name + " [MISSING]") : m.name;
-        if (m.missingAsset) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.35f, 0.35f, 1.0f));
-        if (ImGui::Selectable(mlbl.c_str(), m.id == state.selMeshId)) {
-          state.selMeshId = m.id;
-          state.selId = -1;
+        if (ui.renameTargetIsMesh && ui.renameTargetId == m.id) {
+          ImGui::SetNextItemWidth(-1);
+          if (ui.renameFocusPending) { ImGui::SetKeyboardFocusHere(); ui.renameFocusPending = false; }
+          bool enter = ImGui::InputText("##ren_mesh", ui.renameBuf, sizeof(ui.renameBuf),
+                                        ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+          if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            ui.renameTargetId = -1;
+          } else if (enter || (!ImGui::IsItemActive() && ImGui::IsItemDeactivated())) {
+            commitInlineRename(ui, state);
+          }
+        } else {
+          std::string mlbl = m.missingAsset ? (m.name + " [MISSING]") : m.name;
+          if (m.missingAsset) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.35f, 0.35f, 1.0f));
+          if (ImGui::Selectable(mlbl.c_str(), m.id == state.selMeshId, ImGuiSelectableFlags_AllowDoubleClick)) {
+            state.selMeshId = m.id;
+            state.selId = -1;
+            if (ImGui::IsMouseDoubleClicked(0)) beginInlineRename(ui, m.id, m.name, true);
+          }
+          if (m.missingAsset) ImGui::PopStyleColor();
         }
-        if (m.missingAsset) ImGui::PopStyleColor();
         ImGui::PopID();
       }
       if (deleteIdx >= 0) {
@@ -1459,6 +1596,14 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       }
       ImGui::EndChild();
     }
+
+    // Docked History Panel at bottom of Scene column
+    ImGui::Separator();
+    ImGui::TextColored(ImVec4(0.92f, 0.68f, 0.34f, 1.0f), "History");
+    ImGui::SameLine(sceneW - 58.0f);
+    if (ImGui::SmallButton("Popout")) ui.showHistoryWindow = !ui.showHistoryWindow;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open / Close Floating History Window");
+    drawHistoryList(ui, state, 0.0f);
     ImGui::End();
 
     // =========================================================================
@@ -2092,6 +2237,32 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
     if (o) {
       bool chg = false;
       ImGui::Separator();
+      {
+        static int lastNameId = -1;
+        static char gizmoNameBuf[96] = {};
+        if (lastNameId != o->id || (!ImGui::IsAnyItemActive() && o->name != gizmoNameBuf)) {
+          lastNameId = o->id;
+          std::snprintf(gizmoNameBuf, sizeof(gizmoNameBuf), "%s", o->name.c_str());
+        }
+        ImGui::TextDisabled(o->type == SHAPE_GROUP ? "Group Name" : "Shape Name");
+        ImGui::SetNextItemWidth(-1);
+        bool enter = ImGui::InputText("##gizmo_name", gizmoNameBuf, sizeof(gizmoNameBuf),
+                                      ImGuiInputTextFlags_EnterReturnsTrue);
+        if (enter || ImGui::IsItemDeactivatedAfterEdit()) {
+          std::string nn = gizmoNameBuf;
+          while (!nn.empty() && (nn.front() == ' ' || nn.front() == '\t')) nn.erase(nn.begin());
+          while (!nn.empty() && (nn.back() == ' ' || nn.back() == '\t')) nn.pop_back();
+          if (!nn.empty() && nn != o->name) {
+            std::string oldName = o->name;
+            o->name = nn;
+            state.commitUndo("Rename \"" + oldName + "\" -> \"" + nn + "\"");
+            state.projectDirty = true;
+          } else {
+            std::snprintf(gizmoNameBuf, sizeof(gizmoNameBuf), "%s", o->name.c_str());
+          }
+        }
+      }
+      ImGui::Separator();
       if (o->type == SHAPE_GROUP) {
         if (ui.groupPanelScaleId != o->id) {
           ui.groupPanelScaleId = o->id;
@@ -2682,7 +2853,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
     if (ui.ctxHitShape && state.selected()) {
       ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.30f, 1.0f), "%s", state.selected()->name.c_str());
       ImGui::Separator();
-      drawShapeContextItems(state, texBank, state.selectedIndex());
+      drawShapeContextItems(ui, state, texBank, state.selectedIndex());
     } else {
       ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.30f, 1.0f), "Viewport");
       ImGui::Separator();
@@ -2735,6 +2906,22 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       }
     }
     ImGui::EndPopup();
+  }
+
+  // F2 keyboard shortcut to rename currently selected group, shape/stroke, or imported mesh
+  if (!ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_F2, false)) {
+    if (Shape* s = state.selected()) beginInlineRename(ui, s->id, s->name, false);
+    else if (ImportedMesh* m = state.selectedMesh()) beginInlineRename(ui, m->id, m->name, true);
+  }
+
+  // Optional Floating History Window (View -> History Window or Scene -> History -> Popout)
+  if (ui.showHistoryWindow) {
+    ImGui::SetNextWindowSize(ImVec2(280.0f * ui.uiScale, 360.0f * ui.uiScale), ImGuiCond_FirstUseEver);
+    if (ImGui::Begin("History##floating_hist", &ui.showHistoryWindow)) {
+      ImGui::TextDisabled("Click any step to jump directly to that state.");
+      drawHistoryList(ui, state, -1.0f);
+    }
+    ImGui::End();
   }
 
   drawGizmosAndViewCube(ui, state, winW, winH, panelOffX, vpX + vpW, disp.y - statusH);
