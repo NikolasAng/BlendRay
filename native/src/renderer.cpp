@@ -338,6 +338,7 @@ void ComputeRenderer::render(SceneState& state, const TextureBank& texBank, int 
     glf.ActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D_ARRAY, texBank.imgTex());
     glf.ActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D_ARRAY, texBank.colTex());
     glf.ActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D_ARRAY, texBank.decTex());
+    glf.ActiveTexture(GL_TEXTURE8); glBindTexture(GL_TEXTURE_3D, texBank.meshSdfTex());
     if (!G.modelMode) {
       glf.ActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, texBank.envMapTex());
       glf.ActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, texBank.envCondCdfTex());

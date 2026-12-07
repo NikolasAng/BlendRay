@@ -33,6 +33,7 @@ struct GpuShape {
   vec4 cp6R;
   vec4 cp7R;
   vec4 procParams;
+  vec4 trimParams;
 };
 
 layout(std430, binding = 1) readonly buffer ShapeBuffer {
@@ -45,6 +46,7 @@ layout(binding = 4) uniform sampler2DArray uDec;
 layout(binding = 5) uniform sampler2D uEnvMap;
 layout(binding = 6) uniform sampler2D uEnvCondCdf;
 layout(binding = 7) uniform sampler2D uEnvMargCdf;
+layout(binding = 8) uniform sampler3D uMeshSdf;
 
 #define PI 3.14159265359
 #define TAU 6.28318530718
@@ -500,6 +502,103 @@ float sdVarFilletPoly(vec3 q, const GpuShape sh, int nPts, bool isOpen, float ha
   return min(max(w3.x, w3.y), 0.0) + length(max(w3, 0.0)) - rv;
 }
 
+// Exact finite-height 3D Helix / Spring / Coil SDF
+float sdHelix(vec3 p, float majR, float halfH, float tubeR, float turns) {
+  float R = max(0.04, majR);
+  float H = max(0.05, halfH);
+  float tr = max(0.012, tubeR);
+  float nT = max(0.5, turns);
+  float pitch = (2.0 * H) / nT;
+  float k = pitch / TAU;
+  float tMax = nT * PI;
+  float ang = atan(p.z, p.x);
+  float n0 = round((p.y - k * ang) / pitch);
+  float bestD = 1e5;
+  for (int j = -1; j <= 1; j++) {
+    float t = clamp(ang + (n0 + float(j)) * TAU, -tMax, tMax);
+    vec3 c = vec3(R * cos(t), k * t, R * sin(t));
+    vec3 T = vec3(-R * sin(t), k, R * cos(t));
+    float dt = dot(p - c, T) / max(dot(T, T), 1e-6);
+    t = clamp(t + dt, -tMax, tMax);
+    c = vec3(R * cos(t), k * t, R * sin(t));
+    bestD = min(bestD, length(p - c) - tr);
+  }
+  return bestD;
+}
+
+float sdSweepProfile2D(vec2 uv, float r, int prof) {
+  float rad = max(0.015, r);
+  if (prof == 0) return length(uv) - rad; // Circle
+  if (prof == 1) { // Rounded Square
+    float rr = rad * 0.25;
+    vec2 w = abs(uv) - vec2(rad - rr);
+    return length(max(w, 0.0)) + min(max(w.x, w.y), 0.0) - rr;
+  }
+  if (prof == 2) { // Diamond
+    return (abs(uv.x) + abs(uv.y) - rad * 1.35) * 0.70710678;
+  }
+  if (prof == 3) { // 5-Point Star
+    float a = atan(uv.y, uv.x);
+    float m = 0.72 + 0.28 * cos(5.0 * a);
+    return (length(uv) - rad * m) * 0.75;
+  }
+  if (prof == 4) { // Hollow Pipe
+    return abs(length(uv) - rad * 0.85) - rad * 0.22;
+  }
+  // 5: Flat Ribbon
+  vec2 w = abs(uv) - vec2(rad * 1.45, rad * 0.28);
+  return length(max(w, 0.0)) + min(max(w.x, w.y), 0.0) - rad * 0.08;
+}
+
+// 2D Cross-Section Swept along a 3D Spline Path (with optional twist)
+float sdSweep(vec3 p, const GpuShape sh, int nPts, int prof, float twistAmt) {
+  vec4 pts[8];
+  pts[0] = sh.cp0R; pts[1] = sh.cp1R; pts[2] = sh.cp2R; pts[3] = sh.cp3R;
+  pts[4] = sh.cp4R; pts[5] = sh.cp5R; pts[6] = sh.cp6R; pts[7] = sh.cp7R;
+  float bestD = 1e5;
+  for (int i = 0; i < nPts - 1; i++) {
+    vec3 a = pts[i].xyz;
+    vec3 b = pts[i + 1].xyz;
+    vec3 ab = b - a;
+    float segLen = length(ab);
+    if (segLen < 1e-4) continue;
+    vec3 T = ab / segLen;
+    vec3 ap = p - a;
+    float s = dot(ap, T);
+    float h = clamp(s / segLen, 0.0, 1.0);
+    float rad = mix(pts[i].w, pts[i + 1].w, h);
+    vec3 refUp = (abs(T.y) < 0.92) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 U = normalize(cross(refUp, T));
+    vec3 V = cross(T, U);
+    vec3 perp = ap - T * (h * segLen);
+    vec2 uv = vec2(dot(perp, U), dot(perp, V));
+    if (abs(twistAmt) > 1e-4) {
+      float ang = twistAmt * (float(i) + h) * 1.5;
+      float cs = cos(ang), sn = sin(ang);
+      uv = vec2(cs * uv.x - sn * uv.y, sn * uv.x + cs * uv.y);
+    }
+    float d2 = sdSweepProfile2D(uv, rad, prof);
+    float ax = max(0.0, abs(s - 0.5 * segLen) - 0.5 * segLen);
+    float dSeg = (ax > 0.0) ? length(vec2(max(d2, 0.0), ax)) : d2;
+    bestD = min(bestD, dSeg);
+  }
+  return bestD;
+}
+
+// Volumetric 3D Mesh SDF sampled from 64x64x256 sampler3D (4 slots of 64^3)
+float sdMeshVolume(vec3 q, vec3 s, float slotF) {
+  vec3 sc = max(s, vec3(0.05));
+  vec3 u = q / sc;
+  float minS = min(sc.x, min(sc.y, sc.z));
+  vec3 boxW = abs(u) - vec3(0.96);
+  float boxD = length(max(boxW, 0.0)) * minS;
+  vec3 uvw = clamp(u * 0.5 + 0.5, vec3(0.015), vec3(0.985));
+  float slot = clamp(floor(slotF + 0.5), 0.0, 3.0);
+  vec3 tc = vec3(uvw.x, uvw.y, (slot + uvw.z) * 0.25);
+  float dNorm = texture(uMeshSdf, tc).r;
+  return dNorm * minS + boxD;
+}
+
 float sdTrapezoid(vec3 q, float r1, float r2, float he, float hz, float topOff, float rndV) {
   // 2D convex trapezoid/triangle with bottom [-r1, r1] at -he, top [topOff-r2, topOff+r2] at +he
   vec2 v0 = vec2(-r1, -he);
@@ -635,11 +734,38 @@ float evalShapeDist(const GpuShape sh, vec3 p, out vec3 q0Out) {
     bool isOpen = (sh.extraA.x > 12.0);
     int nPts = clamp(int(mod(sh.extraA.x, 16.0) + 0.5), 3, 8);
     d = sdVarFilletPoly(q, sh, nPts, isOpen, s.x, s.z, rndV);
+  } else if (t > 15.5 && t < 16.5) {
+    float turns = max(0.5, sh.r2Pad.w);
+    d = sdHelix(q, s.x, s.y, s.z, turns);
+  } else if (t > 16.5 && t < 17.5) {
+    int nPts = clamp(int(sh.extraA.x + 0.5), 3, 8);
+    int prof = clamp(int(sh.trimParams.w + 0.5), 0, 5);
+    d = sdSweep(q, sh, nPts, prof, sh.modA.z);
+  } else if (t > 17.5 && t < 18.5) {
+    d = sdMeshVolume(q, s, sh.trimParams.w);
   }
 
   d *= taperScale;
   if (sh.modA.y > 0.001) d = abs(d) - sh.modA.y;
   if (sh.extraA.z > 0.001) d = max(d, -(length(q0Out.xz) - sh.extraA.z));
+  int trAx = int(sh.trimParams.x + 0.5);
+  if (trAx > 0) {
+    float off = sh.trimParams.y;
+    float dp = 0.0;
+    if (trAx == 1) dp = q0Out.x - off;
+    else if (trAx == 2) dp = -q0Out.x - off;
+    else if (trAx == 3) dp = q0Out.y - off;
+    else if (trAx == 4) dp = -q0Out.y - off;
+    else if (trAx == 5) dp = q0Out.z - off;
+    else dp = -q0Out.z - off;
+    float sm = sh.trimParams.z;
+    if (sm > 0.001) {
+      float h = clamp(0.5 - 0.5 * (dp - d) / sm, 0.0, 1.0);
+      d = mix(dp, d, h) + sm * h * (1.0 - h);
+    } else {
+      d = max(d, dp);
+    }
+  }
   return d;
 }
 

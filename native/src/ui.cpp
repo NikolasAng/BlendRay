@@ -17,8 +17,10 @@
 static const char* SHAPE_NAMES[] = {
   "Sphere", "Box", "Torus", "Cylinder", "Capsule", "Image",
   "Cone", "Ellipsoid", "Hex Prism", "Pyramid", "Text", "Group", "Curve", "Trapezoid",
-  "Polygon", "Instance"
+  "Polygon", "Instance", "Helix", "Sweep", "Mesh SDF"
 };
+static const char* TRIM_AXIS_NAMES[] = {"Off", "+X Cut", "-X Cut", "+Y Cut", "-Y Cut", "+Z Cut", "-Z Cut"};
+static const char* SWEEP_PROFILE_NAMES[] = {"Circle", "Rounded Box", "Diamond", "5-Point Star", "Hollow Pipe", "Flat Ribbon"};
 static const char* CSG_NAMES[] = {"Union", "Subtract", "Intersect", "Paint"};
 static const char* CSG_SHORT[] = {"", "[sub]", "[int]", "[pnt]"};
 static const char* GROUND_NAMES[] = {"Off", "Checkerboard", "Matte Studio", "Reflective Floor", "Shadow Catcher", "Studio Cyclorama"};
@@ -44,6 +46,9 @@ static int shapeToIcon(int type) {
     case SHAPE_PYRAMID:   return 5;
     case SHAPE_POLYGON:   return 6;
     case SHAPE_INSTANCE:  return 8;
+    case SHAPE_HELIX:     return 2;
+    case SHAPE_SWEEP:     return 7;
+    case SHAPE_MESH_SDF:  return 1;
     default:              return 1;
   }
 }
@@ -171,11 +176,98 @@ static void addNewShape(SceneState& state, int type, const Vec3* atPos = nullptr
     s.cr[0] = 0.16f; s.cr[1] = 0.04f; s.cr[2] = 0.18f; s.cr[3] = 0.06f; s.cr[4] = 0.18f;
     s.cr[5] = 0.10f; s.cr[6] = 0.10f; s.cr[7] = 0.10f;
   }
+  if (type == SHAPE_HELIX) {
+    s.col = SceneState::hexCol(0xd8a842);
+    s.metallic = 0.85f; s.roughness = 0.24f;
+    s.size = {0.42f, 0.72f, 0.085f};
+    s.trapTopWidth = 3.5f; // turns
+  }
+  if (type == SHAPE_SWEEP) {
+    s.col = SceneState::hexCol(0x6498e8);
+    s.roughness = 0.32f; s.metallic = 0.25f;
+    s.sweepProfile = 1; // Rounded Box
+    s.curveCount = 4;
+    s.cp[0] = {-0.85f, -0.30f,  0.00f};
+    s.cp[1] = {-0.25f,  0.45f,  0.20f};
+    s.cp[2] = { 0.30f, -0.35f, -0.15f};
+    s.cp[3] = { 0.85f,  0.30f,  0.05f};
+    for (int i = 0; i < 8; i++) s.cr[i] = 0.11f;
+  }
   if (atPos) s.pos = *atPos;
   state.ops.push_back(s);
   state.selId = s.id;
   state.commitUndo();
   state.sceneDirty = state.renderDirty = true;
+}
+
+static void addGlyphShape(SceneState& state, TextureBank& texBank, int glyphIdx) {
+  int slot = texBank.findFreeImgSlot(state.ops);
+  if (slot < 0) { state.statusMsg = "Max 8 image/text/glyph/SVG SDF shapes at once."; return; }
+  std::string err;
+  if (!texBank.renderGlyphSdf(glyphIdx, slot, err)) { state.statusMsg = err; return; }
+  int g = std::clamp(glyphIdx, 0, GLYPH_PRESET_COUNT - 1);
+  Shape s = state.mk(std::string("Glyph: ") + GLYPH_NAMES[g], SHAPE_IMAGE);
+  s.imgSlot = slot;
+  s.useImgCol = false;
+  s.size = {0.72f, 0.72f, 0.14f};
+  s.rnd = 0.025f;
+  s.col = SceneState::hexCol(0xf2b84b);
+  s.roughness = 0.25f;
+  s.metallic = 0.65f;
+  state.ops.push_back(s);
+  state.selId = s.id;
+  state.commitUndo("Add Glyph SDF: " + std::string(GLYPH_NAMES[g]));
+  state.sceneDirty = state.renderDirty = true;
+  state.statusMsg = std::string("Added 3D Glyph SDF: ") + GLYPH_NAMES[g];
+}
+
+static void importSvgShape(SceneState& state, TextureBank& texBank) {
+  int slot = texBank.findFreeImgSlot(state.ops);
+  if (slot < 0) { state.statusMsg = "Max 8 image/text/glyph/SVG SDF shapes at once."; return; }
+  std::string path = openLoadDialog("SVG Vector (*.svg)\0*.svg\0All Files (*.*)\0*.*\0");
+  if (path.empty()) return;
+  std::string err;
+  if (!texBank.loadSvgSdf(path, slot, err)) { state.statusMsg = err; return; }
+  size_t sl = path.find_last_of("\\/");
+  std::string fn = (sl != std::string::npos) ? path.substr(sl + 1) : path;
+  Shape s = state.mk("SVG: " + fn, SHAPE_IMAGE);
+  s.imgSlot = slot;
+  s.useImgCol = false;
+  s.size = {0.82f, 0.82f, 0.14f};
+  s.rnd = 0.02f;
+  s.col = SceneState::hexCol(0x6cd4c4);
+  s.roughness = 0.30f;
+  state.ops.push_back(s);
+  state.selId = s.id;
+  state.commitUndo("Import SVG SDF: " + fn);
+  state.sceneDirty = state.renderDirty = true;
+  state.statusMsg = "Imported SVG SDF: " + fn;
+}
+
+static void importMeshSdfShape(SceneState& state, TextureBank& texBank, Shape* existing = nullptr) {
+  int slot = existing ? existing->meshSdfSlot : texBank.findFreeMeshSdfSlot(state.ops);
+  std::string path = openLoadDialog("3D Mesh (*.obj;*.glb;*.stl)\0*.obj;*.glb;*.stl\0All Files (*.*)\0*.*\0");
+  if (path.empty()) return;
+  std::string err;
+  if (!texBank.bakeMeshSdf(path, slot, err)) { state.statusMsg = err; return; }
+  size_t sl = path.find_last_of("\\/");
+  std::string fn = (sl != std::string::npos) ? path.substr(sl + 1) : path;
+  if (existing) {
+    existing->meshSdfSlot = slot;
+    existing->name = "MeshSDF: " + fn;
+    state.commitUndo("Re-bake Mesh SDF: " + fn);
+  } else {
+    Shape s = state.mk("MeshSDF: " + fn, SHAPE_MESH_SDF);
+    s.meshSdfSlot = slot;
+    s.size = {0.85f, 0.85f, 0.85f};
+    s.col = SceneState::hexCol(0xd4a078);
+    s.roughness = 0.36f;
+    state.ops.push_back(s);
+    state.selId = s.id;
+    state.commitUndo("Bake Mesh SDF: " + fn);
+  }
+  state.sceneDirty = state.renderDirty = true;
+  state.statusMsg = "Baked 64^3 Mesh SDF: " + fn;
 }
 
 static void createGroupInstance(SceneState& state, int groupId) {
@@ -891,7 +983,7 @@ static void drawGizmosAndViewCube(UiContext& ui, SceneState& state, int winW, in
 
   ImVec2 cpScr[8];
   bool cpVis[8] = {false,false,false,false,false,false,false,false};
-  int cpCount = (o->type == SHAPE_CURVE || o->type == SHAPE_POLYGON) ? std::clamp(o->curveCount, 3, 8) : 0;
+  int cpCount = (o->type == SHAPE_CURVE || o->type == SHAPE_POLYGON || o->type == SHAPE_SWEEP) ? std::clamp(o->curveCount, 3, 8) : 0;
   if (cpCount > 0) {
     for (int i = 0; i < cpCount; i++) {
       Vec3 lp = o->cp[i]; if (o->curve2D) lp.z = 0.0f;
@@ -1743,6 +1835,34 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add Variable-Fillet Polygon / Polyline (per-vertex rounding)");
     }
 
+    // Advanced SDF Primitives & Importers: Helix, Sweep, Glyphs, SVG, Mesh SDF
+    if (ImGui::SmallButton("Helix##p_hlx")) addNewShape(state, SHAPE_HELIX);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add 3D Helix / Spring / Coil SDF");
+    ImGui::SameLine(0, 3);
+    if (ImGui::SmallButton("Sweep##p_swp")) addNewShape(state, SHAPE_SWEEP);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add 3D Profile Sweep SDF (Box/Star/Pipe/Ribbon along spline)");
+    ImGui::SameLine(0, 3);
+    if (ImGui::SmallButton("Glyphs##p_glp")) ImGui::OpenPopup("##glyph_picker");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add 3D Extruded Vector Glyph SDF (16 icons)");
+    ImGui::SameLine(0, 3);
+    if (ImGui::SmallButton("SVG##p_svg")) importSvgShape(state, texBank);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Import .svg Vector File -> 3D Extruded SVG SDF");
+    if (ImGui::SmallButton("Mesh SDF (.obj/.glb/.stl)##p_msdf")) importMeshSdfShape(state, texBank);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Bake any 3D Mesh into a Volumetric 64^3 SDF (boolean & smooth-blend!)");
+
+    if (ImGui::BeginPopup("##glyph_picker")) {
+      ImGui::TextColored(ImVec4(0.95f, 0.72f, 0.36f, 1.0f), "Select 3D Glyph SDF");
+      ImGui::Separator();
+      for (int gi = 0; gi < GLYPH_PRESET_COUNT; gi++) {
+        if (ImGui::Button(GLYPH_NAMES[gi], ImVec2(82.0f * ui.uiScale, 0))) {
+          addGlyphShape(state, texBank, gi);
+          ImGui::CloseCurrentPopup();
+        }
+        if ((gi % 4) != 3) ImGui::SameLine(0, 4);
+      }
+      ImGui::EndPopup();
+    }
+
     int totSchem = totalSchematicCount();
     char schemHdr[64];
     std::snprintf(schemHdr, sizeof(schemHdr), "Object Schematics (%d)###obj_schematics", totSchem);
@@ -1917,6 +2037,54 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
         if (ImGui::Button("Unlink (Make Unique Copy)", ImVec2(-1, 0))) {
           unlinkInstanceToGroup(state, state.selectedIndex());
           chg = true;
+        }
+      }
+      if (o->type == SHAPE_HELIX) {
+        ImGui::TextColored(ImVec4(0.92f, 0.72f, 0.34f, 1.0f), "Helix / Coil SDF");
+        chg |= ImGui::SliderFloat("Coil Radius", &o->size.x, 0.05f, 2.0f);
+        chg |= ImGui::SliderFloat("Half Height", &o->size.y, 0.10f, 3.0f);
+        chg |= ImGui::SliderFloat("Tube Radius", &o->size.z, 0.015f, 0.45f);
+        chg |= ImGui::SliderFloat("Turns", &o->trapTopWidth, 0.5f, 12.0f, "%.1f");
+      }
+      if (o->type == SHAPE_SWEEP) {
+        o->curveCount = std::clamp(o->curveCount, 3, 8);
+        ImGui::TextColored(ImVec4(0.45f, 0.74f, 0.98f, 1.0f), "Profile Sweep SDF (%d pts)", o->curveCount);
+        if (ImGui::Combo("Profile", &o->sweepProfile, SWEEP_PROFILE_NAMES, 6)) { state.commitUndo(); chg = true; }
+        chg |= ImGui::SliderFloat("Sweep Twist", &o->twist, -4.0f, 4.0f);
+        if (ImGui::SmallButton("+ Pt##swp") && o->curveCount < 8) {
+          int n = o->curveCount;
+          Vec3 dir = o->cp[n - 1] - o->cp[n - 2];
+          float len = vLen(dir);
+          dir = (len < 0.05f) ? Vec3{0.45f, 0, 0} : dir * (0.48f / len);
+          o->cp[n] = o->cp[n - 1] + dir;
+          o->cr[n] = o->cr[n - 1];
+          o->curveCount++;
+          state.commitUndo(); chg = true;
+        }
+        ImGui::SameLine(0, 4);
+        if (ImGui::SmallButton("- Pt##swp") && o->curveCount > 3) {
+          o->curveCount--; state.commitUndo(); chg = true;
+        }
+        for (int si = 0; si < o->curveCount; si++) {
+          char rlbl[24]; std::snprintf(rlbl, sizeof(rlbl), "R%d##swpr%d", si, si);
+          chg |= ImGui::SliderFloat(rlbl, &o->cr[si], 0.02f, 0.50f, "%.3f");
+        }
+      }
+      if (o->type == SHAPE_MESH_SDF) {
+        ImGui::TextColored(ImVec4(0.88f, 0.66f, 0.46f, 1.0f), "Volumetric Mesh SDF (64^3, Slot %d)", o->meshSdfSlot);
+        if (ImGui::Button("Re-bake Mesh (.obj/.glb/.stl)...", ImVec2(-1, 0))) {
+          importMeshSdfShape(state, texBank, o);
+          chg = true;
+        }
+      }
+      // SDF Trim (planar slice cut on any leaf shape)
+      if (o->type != SHAPE_GROUP && o->type != SHAPE_INSTANCE) {
+        if (ImGui::CollapsingHeader("SDF Trim (Slice Plane)")) {
+          if (ImGui::Combo("Trim Axis", &o->trimAxis, TRIM_AXIS_NAMES, 7)) { state.commitUndo(); chg = true; }
+          if (o->trimAxis > 0) {
+            chg |= ImGui::SliderFloat("Trim Offset", &o->trimOffset, -2.0f, 2.0f, "%.3f");
+            chg |= ImGui::SliderFloat("Trim Smooth", &o->trimSmooth, 0.0f, 0.35f, "%.3f");
+          }
         }
       }
       if (o->type == SHAPE_CURVE) {
@@ -3040,7 +3208,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       ImGui::TextColored(ImVec4(0.95f, 0.65f, 0.30f, 1.0f), "Viewport");
       ImGui::Separator();
       if (ImGui::BeginMenu("Add Shape Here")) {
-        static const int ADD_T[] = {SHAPE_SPHERE, SHAPE_BOX, SHAPE_TORUS, SHAPE_CYLINDER, SHAPE_CAPSULE, SHAPE_CONE, SHAPE_TRAPEZOID, SHAPE_CURVE, SHAPE_POLYGON, SHAPE_GROUP};
+        static const int ADD_T[] = {SHAPE_SPHERE, SHAPE_BOX, SHAPE_TORUS, SHAPE_CYLINDER, SHAPE_CAPSULE, SHAPE_CONE, SHAPE_TRAPEZOID, SHAPE_CURVE, SHAPE_POLYGON, SHAPE_HELIX, SHAPE_SWEEP, SHAPE_GROUP};
         for (int t : ADD_T) {
           if (ImGui::MenuItem(SHAPE_NAMES[t])) addNewShape(state, t, &ui.ctxDropPos);
         }
@@ -3178,7 +3346,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       for (char& c : flt) c = (char)std::tolower((unsigned char)c);
       auto matchesFilter = [&](const Shape& s) -> bool {
         if (flt.empty()) return true;
-        std::string lo = s.name + " " + SHAPE_NAMES[std::clamp(s.type, 0, 15)];
+        std::string lo = s.name + " " + SHAPE_NAMES[std::clamp(s.type, 0, 18)];
         for (char& c : lo) c = (char)std::tolower((unsigned char)c);
         return lo.find(flt) != std::string::npos;
       };
@@ -3224,7 +3392,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
           for (const auto& g : state.ops) if (g.id == s.instanceOf) { tn = g.name; break; }
           rowLbl += "  [INST -> " + tn + "]";
         } else if (!isGrp) {
-          rowLbl += std::string("  (") + SHAPE_NAMES[std::clamp(s.type, 0, 15)] + ")";
+          rowLbl += std::string("  (") + SHAPE_NAMES[std::clamp(s.type, 0, 18)] + ")";
           if (s.op != CSG_UNION) rowLbl += std::string(" ") + CSG_SHORT[s.op];
         }
 

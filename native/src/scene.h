@@ -25,6 +25,9 @@ enum ShapeType : int {
   SHAPE_TRAPEZOID = 13,
   SHAPE_POLYGON   = 14, // Variable-fillet 2D extruded Polygon or open Polyline
   SHAPE_INSTANCE  = 15, // Linked Instance of a SHAPE_GROUP
+  SHAPE_HELIX     = 16, // 3D Spiral / Coil / Spring Helix SDF
+  SHAPE_SWEEP     = 17, // 2D Cross-Section Swept along 3D Spline Path
+  SHAPE_MESH_SDF  = 18, // 3D Voxel Signed Distance Field baked from OBJ/GLB/STL
 };
 
 enum CsgOp : int {
@@ -86,6 +89,16 @@ struct Shape {
   int instanceOf = -1;
   float instanceScale = 1.0f;
 
+  // SDF Trim (per-shape planar slice cut: 0=Off, 1=+X, 2=-X, 3=+Y, 4=-Y, 5=+Z, 6=-Z)
+  int trimAxis = 0;
+  float trimOffset = 0.0f;
+  float trimSmooth = 0.0f;
+
+  // Sweep SDF cross-section profile (0=Circle, 1=Rounded Box, 2=Diamond, 3=Star, 4=Hollow Pipe, 5=Ribbon)
+  int sweepProfile = 1;
+  // Mesh SDF 3D voxel slot (0..3)
+  int meshSdfSlot = 0;
+
   // L-norm Sphere Power (2.0 = Euclidean sphere) & Trapezoid Top Width / Vertex Offset
   float spherePower = 2.0f;
   float trapTopWidth = 0.0f;  // 0.0 = Triangle, >0 = Trapezoid
@@ -134,6 +147,7 @@ struct alignas(16) GpuShape {
   float cp6R[4];        // xyz = cp[6], w = cr[6]
   float cp7R[4];        // xyz = cp[7], w = cr[7]
   float procParams[4];  // x = procMat, y = procScale, z = edgeWear, w = sheen
+  float trimParams[4];  // x = trimAxis (0..6), y = trimOffset, z = trimSmooth, w = sweepProfile / meshSdfSlot
 };
 
 struct Settings {
@@ -267,6 +281,9 @@ inline bool shapeEquals(const Shape& a, const Shape& b) {
   if (a.arrayMode != b.arrayMode || a.arrayCount != b.arrayCount || std::abs(a.arraySpacing - b.arraySpacing) > 1e-5f) return false;
   if (a.curveCount != b.curveCount || a.curve2D != b.curve2D || a.polyOpen != b.polyOpen) return false;
   if (a.instanceOf != b.instanceOf || std::abs(a.instanceScale - b.instanceScale) > 1e-5f) return false;
+  if (a.trimAxis != b.trimAxis || std::abs(a.trimOffset - b.trimOffset) > 1e-5f ||
+      std::abs(a.trimSmooth - b.trimSmooth) > 1e-5f || a.sweepProfile != b.sweepProfile ||
+      a.meshSdfSlot != b.meshSdfSlot) return false;
   for (int i = 0; i < 8; i++) {
     if (!sameVec3(a.cp[i], b.cp[i]) || std::abs(a.cr[i] - b.cr[i]) > 1e-5f) return false;
   }
@@ -580,11 +597,17 @@ inline float estimateBoundR(const Shape& o) {
   else if (o.type == SHAPE_CAPSULE) r = o.size.x + o.size.y;
   else if (o.type == SHAPE_CYLINDER || o.type == SHAPE_CONE || o.type == SHAPE_HEXPRISM || o.type == SHAPE_PYRAMID)
     r = std::hypot(o.size.x, o.size.y);
-  else if (o.type == SHAPE_CURVE) {
+  else if (o.type == SHAPE_CURVE || o.type == SHAPE_SWEEP) {
     int n = std::clamp(o.curveCount, 3, 8);
     r = 0.0f;
-    for (int i = 0; i < n; i++) r = std::max(r, vLen(o.cp[i]) + o.cr[i]);
+    for (int i = 0; i < n; i++) r = std::max(r, vLen(o.cp[i]) + o.cr[i] * 1.4f);
     if (n >= 4) r = r * 1.25f + 0.25f;
+  }
+  else if (o.type == SHAPE_HELIX) {
+    r = std::hypot(o.size.x + o.size.z, o.size.y + o.size.z);
+  }
+  else if (o.type == SHAPE_MESH_SDF) {
+    r = vLen(o.size) * 1.15f;
   }
   else if (o.type == SHAPE_POLYGON) {
     int n = std::clamp(o.curveCount, 3, 8);
@@ -744,7 +767,7 @@ inline void applyGroupScaleFromSnapshot(std::vector<Shape>& ops,
       dst.size = {clampf(src.size.x * rSc, 0.01f, 16.0f),
                   clampf(src.size.y * u,   0.01f, 16.0f),
                   clampf(src.size.z * lsz, 0.01f, 16.0f)};
-    } else if (src.type == SHAPE_CURVE || src.type == SHAPE_POLYGON) {
+    } else if (src.type == SHAPE_CURVE || src.type == SHAPE_POLYGON || src.type == SHAPE_SWEEP) {
       Mat3 invSRelR = m3Transpose(sRelR);
       for (int k = 0; k < 8; k++) {
         Vec3 cpGrp = m3MulVec(invSRelR, src.cp[k]);
@@ -796,7 +819,7 @@ inline Shape scaleLeafShapeUniform(const Shape& src, float sc) {
   dst.trapTopOffset = src.trapTopOffset * sc;
   if (std::abs(src.twist) > 1e-5f) dst.twist = src.twist / std::max(0.05f, sc);
   if (std::abs(src.bend)  > 1e-5f) dst.bend  = src.bend  / std::max(0.05f, sc);
-  if (src.type == SHAPE_CURVE || src.type == SHAPE_POLYGON) {
+  if (src.type == SHAPE_CURVE || src.type == SHAPE_POLYGON || src.type == SHAPE_SWEEP) {
     float minCr = (src.type == SHAPE_POLYGON) ? 0.0f : 0.005f;
     for (int k = 0; k < 8; k++) {
       dst.cp[k] = src.cp[k] * sc;
@@ -918,6 +941,10 @@ inline std::vector<GpuShape> packGpuShapes(const std::vector<FlatEntry>& flat) {
     g.procParams[1] = clampf(o.procScale, 0.05f, 20.0f);
     g.procParams[2] = clampf(o.edgeWear);
     g.procParams[3] = clampf(o.sheen);
+    g.trimParams[0] = (float)std::clamp(o.trimAxis, 0, 6);
+    g.trimParams[1] = o.trimOffset;
+    g.trimParams[2] = clampf(o.trimSmooth, 0.0f, 0.5f);
+    g.trimParams[3] = (o.type == SHAPE_MESH_SDF) ? (float)std::clamp(o.meshSdfSlot, 0, 3) : (float)std::clamp(o.sweepProfile, 0, 5);
     out.push_back(g);
   }
   return out;

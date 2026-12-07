@@ -9,9 +9,13 @@ constexpr int TEX_NC = 512;
 constexpr int MAX_TEX_SLOTS = 8;
 constexpr int BUILTIN_DEC_COUNT = 10;
 constexpr int TOTAL_DEC_SLOTS = BUILTIN_DEC_COUNT + MAX_TEX_SLOTS; // 0..9 built-in, 10..17 custom
+constexpr int MESH_SDF_RES = 64;
+constexpr int MAX_MESH_SDF_SLOTS = 4;
+constexpr int GLYPH_PRESET_COUNT = 16;
 
 extern const char* FONT_NAMES[6];
 extern const char* BUILTIN_TEX_NAMES[BUILTIN_DEC_COUNT];
+extern const char* GLYPH_NAMES[GLYPH_PRESET_COUNT];
 
 class TextureBank {
 public:
@@ -23,12 +27,16 @@ public:
   bool loadImageSdf(const std::string& path, int layer, std::string& errOut);
   bool loadImageSdfFromMemory(const std::vector<uint8_t>& fileBytes, int layer, const std::string& origPath, std::string& errOut);
   bool renderTextSdf(const std::string& text, int fontIdx, int layer, std::string& errOut);
+  bool renderGlyphSdf(int glyphIdx, int layer, std::string& errOut);
+  bool loadSvgSdf(const std::string& path, int layer, std::string& errOut);
+  bool bakeMeshSdf(const std::string& path, int slot, std::string& errOut);
   bool loadDecal(const std::string& path, int layer, std::string& errOut);
   bool loadDecalFromMemory(const std::vector<uint8_t>& fileBytes, int layer, const std::string& origPath, std::string& errOut);
   void buildStudioHdri();
   bool loadHdri(const std::string& path, std::string& errOut);
   int findFreeImgSlot(const std::vector<Shape>& ops) const;
   int findFreeDecSlot(const std::vector<Shape>& ops, int currentSlot) const;
+  int findFreeMeshSdfSlot(const std::vector<Shape>& ops) const;
 
   const std::vector<uint8_t>& imgRawBytes(int slot) const { return m_imgRawBytes[slot]; }
   const std::string& imgPath(int slot) const { return m_imgPaths[slot]; }
@@ -44,6 +52,7 @@ public:
   GLuint envMapTex() const { return m_envMap; }
   GLuint envCondCdfTex() const { return m_envCondCdf; }
   GLuint envMargCdfTex() const { return m_envMargCdf; }
+  GLuint meshSdfTex() const { return m_meshSdfTex; }
   int envW() const { return m_envW; }
   int envH() const { return m_envH; }
   float envTotalLum() const { return m_envTotalLum; }
@@ -61,6 +70,7 @@ private:
   GLuint m_envMap = 0;
   GLuint m_envCondCdf = 0;
   GLuint m_envMargCdf = 0;
+  GLuint m_meshSdfTex = 0;
   int m_envW = 0;
   int m_envH = 0;
   float m_envTotalLum = 1.0f;

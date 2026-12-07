@@ -296,6 +296,83 @@ static float sdVarFilletPolyCpu(Vec3 q, const Shape& o) {
   return std::min(std::max(wx, wy), 0.0f) + std::hypot(std::max(wx, 0.0f), std::max(wy, 0.0f)) - rv;
 }
 
+static float sdHelixCpu(Vec3 p, float majR, float halfH, float tubeR, float turns) {
+  constexpr float PI_F = 3.14159265359f;
+  constexpr float TAU_F = 6.28318530718f;
+  float R = std::max(0.04f, majR);
+  float H = std::max(0.05f, halfH);
+  float tr = std::max(0.012f, tubeR);
+  float nT = std::max(0.5f, turns);
+  float pitch = (2.0f * H) / nT;
+  float k = pitch / TAU_F;
+  float tMax = nT * PI_F;
+  float ang = std::atan2(p.z, p.x);
+  float n0 = std::round((p.y - k * ang) / pitch);
+  float bestD = 1e5f;
+  for (int j = -1; j <= 1; j++) {
+    float t = clampf(ang + (n0 + (float)j) * TAU_F, -tMax, tMax);
+    Vec3 c = {R * std::cos(t), k * t, R * std::sin(t)};
+    Vec3 T = {-R * std::sin(t), k, R * std::cos(t)};
+    float dt = vDot(p - c, T) / std::max(vDot(T, T), 1e-6f);
+    t = clampf(t + dt, -tMax, tMax);
+    c = {R * std::cos(t), k * t, R * std::sin(t)};
+    bestD = std::min(bestD, vLen(p - c) - tr);
+  }
+  return bestD;
+}
+
+static float sdSweepProfile2DCpu(float ux, float uy, float r, int prof) {
+  float rad = std::max(0.015f, r);
+  if (prof == 0) return std::hypot(ux, uy) - rad;
+  if (prof == 1) {
+    float rr = rad * 0.25f;
+    float wx = std::abs(ux) - (rad - rr), wy = std::abs(uy) - (rad - rr);
+    return std::hypot(std::max(wx, 0.0f), std::max(wy, 0.0f)) + std::min(std::max(wx, wy), 0.0f) - rr;
+  }
+  if (prof == 2) return (std::abs(ux) + std::abs(uy) - rad * 1.35f) * 0.70710678f;
+  if (prof == 3) {
+    float a = std::atan2(uy, ux);
+    float m = 0.72f + 0.28f * std::cos(5.0f * a);
+    return (std::hypot(ux, uy) - rad * m) * 0.75f;
+  }
+  if (prof == 4) return std::abs(std::hypot(ux, uy) - rad * 0.85f) - rad * 0.22f;
+  float wx = std::abs(ux) - rad * 1.45f, wy = std::abs(uy) - rad * 0.28f;
+  return std::hypot(std::max(wx, 0.0f), std::max(wy, 0.0f)) + std::min(std::max(wx, wy), 0.0f) - rad * 0.08f;
+}
+
+static float sdSweepCpu(Vec3 p, const Shape& o) {
+  int nPts = std::clamp(o.curveCount, 3, 8);
+  int prof = std::clamp(o.sweepProfile, 0, 5);
+  float bestD = 1e5f;
+  for (int i = 0; i < nPts - 1; i++) {
+    Vec3 a = o.cp[i], b = o.cp[i + 1];
+    Vec3 ab = b - a;
+    float segLen = vLen(ab);
+    if (segLen < 1e-4f) continue;
+    Vec3 T = ab * (1.0f / segLen);
+    Vec3 ap = p - a;
+    float s = vDot(ap, T);
+    float h = clampf(s / segLen, 0.0f, 1.0f);
+    float rad = o.cr[i] + (o.cr[i + 1] - o.cr[i]) * h;
+    Vec3 refUp = (std::abs(T.y) < 0.92f) ? Vec3{0, 1, 0} : Vec3{1, 0, 0};
+    Vec3 U = vNorm(vCross(refUp, T));
+    Vec3 V = vCross(T, U);
+    Vec3 perp = ap - T * (h * segLen);
+    float ux = vDot(perp, U), uy = vDot(perp, V);
+    if (std::abs(o.twist) > 1e-4f) {
+      float ang = o.twist * ((float)i + h) * 1.5f;
+      float cs = std::cos(ang), sn = std::sin(ang);
+      float nx = cs * ux - sn * uy, ny = sn * ux + cs * uy;
+      ux = nx; uy = ny;
+    }
+    float d2 = sdSweepProfile2DCpu(ux, uy, rad, prof);
+    float ax = std::max(0.0f, std::abs(s - 0.5f * segLen) - 0.5f * segLen);
+    float dSeg = (ax > 0.0f) ? std::hypot(std::max(d2, 0.0f), ax) : d2;
+    bestD = std::min(bestD, dSeg);
+  }
+  return bestD;
+}
+
 static float sdTrapezoidCpu(Vec3 q, const Shape& o) {
   float r1 = o.size.x, r2 = std::max(0.0f, o.trapTopWidth), he = o.size.y, hz = o.size.z, off = o.trapTopOffset;
   float vx[4] = {-r1, r1, off + r2, off - r2};
@@ -418,7 +495,9 @@ static CpuHit evalFlat(const std::vector<FlatEntry>& flat, Vec3 p, int* outPick 
     else if (o.type == SHAPE_CURVE) d = sdCurveCpu(q, o);
     else if (o.type == SHAPE_TRAPEZOID) d = sdTrapezoidCpu(q, o);
     else if (o.type == SHAPE_POLYGON) d = sdVarFilletPolyCpu(q, o);
-    else if (o.type == SHAPE_IMAGE || o.type == SHAPE_TEXT) {
+    else if (o.type == SHAPE_HELIX) d = sdHelixCpu(q, s.x, s.y, s.z, std::max(0.5f, o.trapTopWidth));
+    else if (o.type == SHAPE_SWEEP) d = sdSweepCpu(q, o);
+    else if (o.type == SHAPE_IMAGE || o.type == SHAPE_TEXT || o.type == SHAPE_MESH_SDF) {
       Vec3 w = {std::abs(q.x) - s.x, std::abs(q.y) - s.y, std::abs(q.z) - s.z};
       d = std::hypot(std::max(w.x, 0.0f), std::max(w.y, 0.0f), std::max(w.z, 0.0f)) + std::min(std::max({w.x, w.y, w.z}), 0.0f);
     }
@@ -426,6 +505,21 @@ static CpuHit evalFlat(const std::vector<FlatEntry>& flat, Vec3 p, int* outPick 
     d *= taperScale;
     if (o.shell > 0.001f) d = std::abs(d) - o.shell;
     if (o.hole > 0.001f) d = std::max(d, -(std::hypot(q.x, q.z) - o.hole));
+    if (o.trimAxis > 0 && o.trimAxis <= 6) {
+      float dp = 0.0f;
+      if (o.trimAxis == 1) dp = q.x - o.trimOffset;
+      else if (o.trimAxis == 2) dp = -q.x - o.trimOffset;
+      else if (o.trimAxis == 3) dp = q.y - o.trimOffset;
+      else if (o.trimAxis == 4) dp = -q.y - o.trimOffset;
+      else if (o.trimAxis == 5) dp = q.z - o.trimOffset;
+      else dp = -q.z - o.trimOffset;
+      if (o.trimSmooth > 0.001f) {
+        float h = clampf(0.5f - 0.5f * (dp - d) / o.trimSmooth, 0.0f, 1.0f);
+        d = dp * (1.0f - h) + d * h + o.trimSmooth * h * (1.0f - h);
+      } else {
+        d = std::max(d, dp);
+      }
+    }
 
     bool canPick = (o.op == CSG_UNION) || includeReplaceOps;
     if (outPick && canPick && std::abs(d) < bestD) { bestD = std::abs(d); bestIdx = e.origIndex; }

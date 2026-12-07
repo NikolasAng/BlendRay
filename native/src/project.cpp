@@ -383,6 +383,11 @@ std::string serializeProjectJson(const SceneState& state, const TextureBank& tex
     o << "      \"polyOpen\": " << (s.polyOpen ? "true" : "false") << ",\n";
     o << "      \"instanceOf\": " << s.instanceOf << ",\n";
     o << "      \"instanceScale\": " << fmtF(s.instanceScale) << ",\n";
+    o << "      \"trimAxis\": " << s.trimAxis << ",\n";
+    o << "      \"trimOffset\": " << fmtF(s.trimOffset) << ",\n";
+    o << "      \"trimSmooth\": " << fmtF(s.trimSmooth) << ",\n";
+    o << "      \"sweepProfile\": " << s.sweepProfile << ",\n";
+    o << "      \"meshSdfSlot\": " << s.meshSdfSlot << ",\n";
     o << "      \"cp\": [";
     for (int i = 0; i < 8; i++) o << (i ? ", " : "") << fmtV3(s.cp[i]);
     o << "],\n";
@@ -610,6 +615,11 @@ bool loadProjectFile(const std::string& path, SceneState& state, TextureBank& te
       if (auto* v = j.get("polyOpen")) s.polyOpen = v->asB(false);
       if (auto* v = j.get("instanceOf")) s.instanceOf = v->asI(-1);
       if (auto* v = j.get("instanceScale")) s.instanceScale = v->asF(1.0f);
+      if (auto* v = j.get("trimAxis")) s.trimAxis = v->asI(0);
+      if (auto* v = j.get("trimOffset")) s.trimOffset = v->asF(0.0f);
+      if (auto* v = j.get("trimSmooth")) s.trimSmooth = v->asF(0.0f);
+      if (auto* v = j.get("sweepProfile")) s.sweepProfile = v->asI(1);
+      if (auto* v = j.get("meshSdfSlot")) s.meshSdfSlot = v->asI(0);
       if (auto* v = j.get("cp"); v && v->kind == JVal::JArr) {
         for (size_t i = 0; i < std::min<size_t>(8, v->arr.size()); i++) s.cp[i] = v->arr[i].asVec3(s.cp[i]);
       }

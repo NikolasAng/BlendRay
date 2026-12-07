@@ -58,6 +58,15 @@
 #define GL_INNOCENT_CONTEXT_RESET         0x8254
 #define GL_UNKNOWN_CONTEXT_RESET          0x8255
 #endif
+#ifndef GL_TEXTURE_3D
+#define GL_TEXTURE_3D                     0x806F
+#endif
+#ifndef GL_TEXTURE_WRAP_R
+#define GL_TEXTURE_WRAP_R                 0x8072
+#endif
+#ifndef GL_TEXTURE8
+#define GL_TEXTURE8                       0x84C8
+#endif
 
 typedef char GLchar;
 typedef ptrdiff_t GLsizeiptr;

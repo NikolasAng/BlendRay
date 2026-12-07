@@ -1,9 +1,13 @@
 #include "textures.h"
+#include "mesh_asset.h"
 #include <cmath>
 #include <cstring>
 #include <algorithm>
 #include <fstream>
 #include <set>
+#include <queue>
+#include <sstream>
+#include <cctype>
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
@@ -24,6 +28,13 @@ static const char* WIN_FONT_FACES[6] = {
 const char* BUILTIN_TEX_NAMES[BUILTIN_DEC_COUNT] = {
   "Checker", "Carbon", "Brushed", "Wood", "Marble",
   "Brick", "Hex Tech", "Stripes", "Dots", "Circuit"
+};
+
+const char* GLYPH_NAMES[GLYPH_PRESET_COUNT] = {
+  "Star", "Heart", "Lightning", "Shield",
+  "Crown", "Arrow", "Gear", "Crescent",
+  "Cross", "Diamond", "Leaf", "Flame",
+  "Note", "Hex Badge", "Key", "Sun"
 };
 
 static float hash21(float x, float y) {
@@ -272,6 +283,34 @@ void TextureBank::init() {
   std::vector<float> ones((size_t)TEX_NI * TEX_NI * MAX_TEX_SLOTS, 1.0f);
   glf.TexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, TEX_NI, TEX_NI, MAX_TEX_SLOTS, GL_RED, GL_FLOAT, ones.data());
 
+  // 3D Volumetric Mesh SDF texture (64 x 64 x 256 = 4 slots of 64^3)
+  glGenTextures(1, &m_meshSdfTex);
+  glf.ActiveTexture(GL_TEXTURE8);
+  glBindTexture(GL_TEXTURE_3D, m_meshSdfTex);
+  glf.TexStorage3D(GL_TEXTURE_3D, 1, GL_R16F, MESH_SDF_RES, MESH_SDF_RES, MESH_SDF_RES * MAX_MESH_SDF_SLOTS);
+  glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+  {
+    const int N = MESH_SDF_RES;
+    std::vector<float> defVol((size_t)N * N * N);
+    for (int z = 0; z < N; z++) {
+      float fz = ((float)z + 0.5f) / (float)N * 2.0f - 1.0f;
+      for (int y = 0; y < N; y++) {
+        float fy = ((float)y + 0.5f) / (float)N * 2.0f - 1.0f;
+        for (int x = 0; x < N; x++) {
+          float fx = ((float)x + 0.5f) / (float)N * 2.0f - 1.0f;
+          defVol[(size_t)z * N * N + (size_t)y * N + x] = std::sqrt(fx * fx + fy * fy + fz * fz) - 0.72f;
+        }
+      }
+    }
+    for (int s = 0; s < MAX_MESH_SDF_SLOTS; s++) {
+      glf.TexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, s * N, N, N, N, GL_RED, GL_FLOAT, defVol.data());
+    }
+  }
+
   glGenTextures(1, &m_colTex);
   glf.ActiveTexture(GL_TEXTURE3);
   glBindTexture(GL_TEXTURE_2D_ARRAY, m_colTex);
@@ -312,7 +351,8 @@ void TextureBank::shutdown() {
   if (m_envMap) glDeleteTextures(1, &m_envMap);
   if (m_envCondCdf) glDeleteTextures(1, &m_envCondCdf);
   if (m_envMargCdf) glDeleteTextures(1, &m_envMargCdf);
-  m_imgTex = m_colTex = m_decTex = m_iconTex = m_sliderTex = m_logoTex = m_envMap = m_envCondCdf = m_envMargCdf = 0;
+  if (m_meshSdfTex) glDeleteTextures(1, &m_meshSdfTex);
+  m_imgTex = m_colTex = m_decTex = m_iconTex = m_sliderTex = m_logoTex = m_envMap = m_envCondCdf = m_envMargCdf = m_meshSdfTex = 0;
 }
 
 bool TextureBank::loadLogo(const std::string& path, GLFWwindow* win) {
@@ -711,5 +751,509 @@ bool TextureBank::loadHdri(const std::string& path, std::string& errOut) {
   }
   uploadHdriData(raw, w, h);
   stbi_image_free(raw);
+  return true;
+}
+
+int TextureBank::findFreeMeshSdfSlot(const std::vector<Shape>& ops) const {
+  std::set<int> used;
+  for (const auto& s : ops) if (s.type == SHAPE_MESH_SDF) used.insert(s.meshSdfSlot);
+  for (int i = 0; i < MAX_MESH_SDF_SLOTS; i++) if (!used.count(i)) return i;
+  return 0;
+}
+
+// ============================================================================
+// Glyphs SDF (16 crisp analytic 2D vector glyphs -> 256x256 2D SDF layer)
+// ============================================================================
+static float evalGlyph2D(int g, float x, float y) {
+  constexpr float PI_F = 3.14159265359f;
+  auto sdSeg = [](float px, float py, float ax, float ay, float bx, float by) {
+    float ex = bx - ax, ey = by - ay, wx = px - ax, wy = py - ay;
+    float h = std::clamp((wx * ex + wy * ey) / std::max(ex * ex + ey * ey, 1e-6f), 0.0f, 1.0f);
+    return std::hypot(wx - ex * h, wy - ey * h);
+  };
+  auto sdBox = [](float px, float py, float bx, float by, float r) {
+    float wx = std::abs(px) - (bx - r), wy = std::abs(py) - (by - r);
+    return std::hypot(std::max(wx, 0.0f), std::max(wy, 0.0f)) + std::min(std::max(wx, wy), 0.0f) - r;
+  };
+  auto sdPoly = [](float px, float py, const std::vector<std::pair<float, float>>& pts) {
+    int n = (int)pts.size();
+    float d2 = 1e9f, sgn = 1.0f;
+    for (int i = 0, j = n - 1; i < n; j = i++) {
+      float ax = pts[j].first, ay = pts[j].second, bx = pts[i].first, by = pts[i].second;
+      float ex = bx - ax, ey = by - ay, wx = px - ax, wy = py - ay;
+      float h = std::clamp((wx * ex + wy * ey) / std::max(ex * ex + ey * ey, 1e-6f), 0.0f, 1.0f);
+      float dx = wx - ex * h, dy = wy - ey * h;
+      d2 = std::min(d2, dx * dx + dy * dy);
+      bool c0 = py >= ay, c1 = py < by, c2 = ex * wy > ey * wx;
+      if ((c0 && c1 && c2) || (!c0 && !c1 && !c2)) sgn = -sgn;
+    }
+    return sgn * std::sqrt(d2);
+  };
+
+  switch (g) {
+    case 0: { // 5-Point Star
+      std::vector<std::pair<float, float>> pts;
+      for (int i = 0; i < 10; i++) {
+        float a = PI_F * 0.5f + i * PI_F / 5.0f;
+        float r = (i % 2 == 0) ? 0.80f : 0.34f;
+        pts.push_back({std::cos(a) * r, std::sin(a) * r});
+      }
+      return sdPoly(x, y, pts);
+    }
+    case 1: { // Heart
+      float ax = std::abs(x), py = y + 0.52f;
+      if (py + ax > 1.0f) return std::hypot(ax - 0.25f, py - 0.75f) - 0.35355f;
+      float d1 = std::hypot(ax, py - 1.0f);
+      float t = 0.5f * std::max(ax + py, 0.0f);
+      float d2 = std::hypot(ax - t, py - t);
+      return std::min(d1, d2) * ((ax - py < 0.0f) ? -1.0f : 1.0f) - 0.02f;
+    }
+    case 2: { // Lightning Bolt
+      return sdPoly(x, y, {{0.10f, 0.82f}, {-0.46f, 0.02f}, {-0.04f, 0.02f},
+                           {-0.18f, -0.82f}, {0.46f, -0.02f}, {0.04f, -0.02f}});
+    }
+    case 3: { // Shield
+      return sdPoly(x, y, {{-0.62f, 0.72f}, {0.62f, 0.72f}, {0.62f, 0.05f},
+                           {0.34f, -0.52f}, {0.0f, -0.80f}, {-0.34f, -0.52f}, {-0.62f, 0.05f}});
+    }
+    case 4: { // Crown
+      return sdPoly(x, y, {{-0.72f, -0.50f}, {0.72f, -0.50f}, {0.78f, 0.48f},
+                           {0.36f, 0.02f}, {0.0f, 0.64f}, {-0.36f, 0.02f}, {-0.78f, 0.48f}});
+    }
+    case 5: { // Right Arrow
+      return sdPoly(x, y, {{-0.76f, 0.24f}, {0.06f, 0.24f}, {0.06f, 0.62f},
+                           {0.78f, 0.0f}, {0.06f, -0.62f}, {0.06f, -0.24f}, {-0.76f, -0.24f}});
+    }
+    case 6: { // Gear (8-tooth)
+      float r = std::hypot(x, y), a = std::atan2(y, x);
+      float tooth = 0.66f + 0.13f * std::clamp(std::cos(8.0f * a) * 2.4f, -1.0f, 1.0f);
+      float outer = r - tooth;
+      float hole = 0.26f - r;
+      return std::max(outer, hole);
+    }
+    case 7: { // Crescent Moon
+      float d1 = std::hypot(x + 0.12f, y) - 0.72f;
+      float d2 = std::hypot(x - 0.28f, y - 0.08f) - 0.58f;
+      return std::max(d1, -d2);
+    }
+    case 8: { // Cross / Plus
+      return std::min(sdBox(x, y, 0.74f, 0.24f, 0.06f), sdBox(x, y, 0.24f, 0.74f, 0.06f));
+    }
+    case 9: { // Diamond Gem
+      return sdPoly(x, y, {{-0.44f, 0.62f}, {0.44f, 0.62f}, {0.76f, 0.16f}, {0.0f, -0.76f}, {-0.76f, 0.16f}});
+    }
+    case 10: { // Leaf
+      float d1 = std::hypot(x - 0.42f, y) - 0.88f;
+      float d2 = std::hypot(x + 0.42f, y) - 0.88f;
+      float leaf = std::max(d1, d2);
+      float stem = sdSeg(x, y, 0.0f, -0.78f, 0.0f, -0.52f) - 0.065f;
+      return std::min(leaf, stem);
+    }
+    case 11: { // Flame
+      return sdPoly(x, y, {{0.0f, 0.84f}, {0.42f, 0.24f}, {0.58f, -0.22f}, {0.38f, -0.70f},
+                           {0.0f, -0.82f}, {-0.38f, -0.70f}, {-0.58f, -0.22f}, {-0.28f, 0.18f}});
+    }
+    case 12: { // Music Note
+      float h1 = std::hypot((x + 0.22f) * 0.82f, y + 0.46f) - 0.22f;
+      float stem = sdBox(x + 0.04f, y - 0.06f, 0.075f, 0.56f, 0.02f);
+      float flag = sdPoly(x, y, {{-0.02f, 0.62f}, {0.52f, 0.40f}, {0.48f, 0.18f}, {-0.02f, 0.36f}});
+      return std::min({h1, stem, flag});
+    }
+    case 13: { // Hex Tech Badge
+      std::vector<std::pair<float, float>> pts;
+      for (int i = 0; i < 6; i++) {
+        float a = i * PI_F / 3.0f;
+        pts.push_back({std::cos(a) * 0.78f, std::sin(a) * 0.78f});
+      }
+      float hex = sdPoly(x, y, pts);
+      float inner = std::hypot(x, y) - 0.30f;
+      return std::max(hex, -inner);
+    }
+    case 14: { // Key
+      float head = std::max(std::hypot(x + 0.40f, y) - 0.32f, 0.14f - std::hypot(x + 0.40f, y));
+      float shaft = sdBox(x - 0.18f, y, 0.56f, 0.085f, 0.03f);
+      float b1 = sdBox(x - 0.46f, y + 0.16f, 0.075f, 0.14f, 0.02f);
+      float b2 = sdBox(x - 0.64f, y + 0.18f, 0.075f, 0.16f, 0.02f);
+      return std::min({head, shaft, b1, b2});
+    }
+    default: { // 15: Sun
+      float core = std::hypot(x, y) - 0.42f;
+      float rays = 1e5f;
+      for (int i = 0; i < 8; i++) {
+        float a = i * PI_F * 0.25f;
+        float ca = std::cos(a), sa = std::sin(a);
+        rays = std::min(rays, sdSeg(x, y, ca * 0.54f, sa * 0.54f, ca * 0.80f, sa * 0.80f) - 0.065f);
+      }
+      return std::min(core, rays);
+    }
+  }
+}
+
+bool TextureBank::renderGlyphSdf(int glyphIdx, int layer, std::string& errOut) {
+  if (layer < 0 || layer >= MAX_TEX_SLOTS) { errOut = "Invalid SDF layer."; return false; }
+  int g = std::clamp(glyphIdx, 0, GLYPH_PRESET_COUNT - 1);
+  const int N = TEX_NI;
+  std::vector<uint8_t> rgba((size_t)N * N * 4, 0);
+  for (int py = 0; py < N; py++) {
+    float y = 1.0f - ((float)py + 0.5f) / (float)N * 2.0f;
+    for (int px = 0; px < N; px++) {
+      float x = ((float)px + 0.5f) / (float)N * 2.0f - 1.0f;
+      if (evalGlyph2D(g, x, y) <= 0.0f) {
+        size_t o = ((size_t)py * N + px) * 4;
+        rgba[o + 0] = 255; rgba[o + 1] = 255; rgba[o + 2] = 255; rgba[o + 3] = 255;
+      }
+    }
+  }
+  return uploadImageRaw(rgba.data(), N, N, layer, errOut);
+}
+
+// ============================================================================
+// SVG SDF Importer (parses <path>, <rect>, <circle>, <ellipse>, <polygon>, <polyline>)
+// ============================================================================
+static std::string extractAttr(const std::string& tag, const std::string& attr) {
+  std::string key = attr + "=";
+  size_t p = tag.find(key);
+  while (p != std::string::npos) {
+    if (p == 0 || std::isspace((unsigned char)tag[p - 1])) {
+      size_t q = p + key.size();
+      while (q < tag.size() && std::isspace((unsigned char)tag[q])) q++;
+      if (q < tag.size() && (tag[q] == '"' || tag[q] == '\'')) {
+        char qt = tag[q++];
+        size_t e = tag.find(qt, q);
+        if (e != std::string::npos) return tag.substr(q, e - q);
+      }
+    }
+    p = tag.find(key, p + 1);
+  }
+  return "";
+}
+
+static std::vector<float> parseSvgNums(const std::string& s) {
+  std::vector<float> out;
+  const char* p = s.c_str();
+  while (*p) {
+    while (*p && (*p == ' ' || *p == ',' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+    if (!*p) break;
+    char* end = nullptr;
+    float v = std::strtof(p, &end);
+    if (end == p) { p++; continue; }
+    out.push_back(v);
+    p = end;
+  }
+  return out;
+}
+
+bool TextureBank::loadSvgSdf(const std::string& path, int layer, std::string& errOut) {
+  if (layer < 0 || layer >= MAX_TEX_SLOTS) { errOut = "Invalid SDF layer."; return false; }
+  std::ifstream ifs(path);
+  if (!ifs) { errOut = "Could not open SVG file: " + path; return false; }
+  std::ostringstream ss; ss << ifs.rdbuf();
+  std::string svg = ss.str();
+
+  struct Pt2 { float x, y; };
+  std::vector<std::vector<Pt2>> polys;
+
+  auto addCubic = [](std::vector<Pt2>& cur, Pt2 p0, Pt2 p1, Pt2 p2, Pt2 p3) {
+    for (int i = 1; i <= 12; i++) {
+      float t = (float)i / 12.0f, u = 1.0f - t;
+      cur.push_back({u*u*u*p0.x + 3*u*u*t*p1.x + 3*u*t*t*p2.x + t*t*t*p3.x,
+                     u*u*u*p0.y + 3*u*u*t*p1.y + 3*u*t*t*p2.y + t*t*t*p3.y});
+    }
+  };
+  auto addQuad = [](std::vector<Pt2>& cur, Pt2 p0, Pt2 p1, Pt2 p2) {
+    for (int i = 1; i <= 10; i++) {
+      float t = (float)i / 10.0f, u = 1.0f - t;
+      cur.push_back({u*u*p0.x + 2*u*t*p1.x + t*t*p2.x, u*u*p0.y + 2*u*t*p1.y + t*t*p2.y});
+    }
+  };
+
+  size_t pos = 0;
+  while ((pos = svg.find('<', pos)) != std::string::npos) {
+    size_t end = svg.find('>', pos);
+    if (end == std::string::npos) break;
+    std::string tag = svg.substr(pos + 1, end - pos - 1);
+    pos = end + 1;
+    if (tag.empty() || tag[0] == '/' || tag[0] == '?' || tag[0] == '!') continue;
+    std::string tname;
+    for (char c : tag) { if (std::isspace((unsigned char)c) || c == '/') break; tname.push_back((char)std::tolower((unsigned char)c)); }
+
+    if (tname == "rect") {
+      float x = std::strtof(extractAttr(tag, "x").c_str(), nullptr);
+      float y = std::strtof(extractAttr(tag, "y").c_str(), nullptr);
+      float w = std::strtof(extractAttr(tag, "width").c_str(), nullptr);
+      float h = std::strtof(extractAttr(tag, "height").c_str(), nullptr);
+      if (w > 0 && h > 0) polys.push_back({{x, y}, {x + w, y}, {x + w, y + h}, {x, y + h}});
+    } else if (tname == "circle" || tname == "ellipse") {
+      float cx = std::strtof(extractAttr(tag, "cx").c_str(), nullptr);
+      float cy = std::strtof(extractAttr(tag, "cy").c_str(), nullptr);
+      float rx = (tname == "circle") ? std::strtof(extractAttr(tag, "r").c_str(), nullptr)
+                                     : std::strtof(extractAttr(tag, "rx").c_str(), nullptr);
+      float ry = (tname == "circle") ? rx : std::strtof(extractAttr(tag, "ry").c_str(), nullptr);
+      if (rx > 0 && ry > 0) {
+        std::vector<Pt2> p;
+        for (int i = 0; i < 48; i++) {
+          float a = (float)i / 48.0f * 6.2831853f;
+          p.push_back({cx + std::cos(a) * rx, cy + std::sin(a) * ry});
+        }
+        polys.push_back(std::move(p));
+      }
+    } else if (tname == "polygon" || tname == "polyline") {
+      auto nums = parseSvgNums(extractAttr(tag, "points"));
+      std::vector<Pt2> p;
+      for (size_t i = 0; i + 1 < nums.size(); i += 2) p.push_back({nums[i], nums[i + 1]});
+      if (p.size() >= 3) polys.push_back(std::move(p));
+    } else if (tname == "path") {
+      std::string d = extractAttr(tag, "d");
+      const char* p = d.c_str();
+      char cmd = 0;
+      Pt2 cur{0, 0}, startPt{0, 0};
+      std::vector<Pt2> sub;
+      auto nextF = [&](float& out) -> bool {
+        while (*p && (*p == ' ' || *p == ',' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+        if (!*p || std::isalpha((unsigned char)*p)) return false;
+        char* e = nullptr;
+        out = std::strtof(p, &e);
+        if (e == p) return false;
+        p = e;
+        return true;
+      };
+      while (*p) {
+        while (*p && (*p == ' ' || *p == ',' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+        if (!*p) break;
+        if (std::isalpha((unsigned char)*p)) { cmd = *p++; }
+        if (cmd == 'Z' || cmd == 'z') {
+          if (sub.size() >= 3) polys.push_back(sub);
+          sub.clear(); cur = startPt; cmd = 0; continue;
+        }
+        float a, b, c, d2, e, f;
+        if (cmd == 'M' || cmd == 'm') {
+          if (sub.size() >= 3) polys.push_back(sub);
+          sub.clear();
+          if (nextF(a) && nextF(b)) {
+            cur = (cmd == 'm') ? Pt2{cur.x + a, cur.y + b} : Pt2{a, b};
+            startPt = cur; sub.push_back(cur);
+            cmd = (cmd == 'm') ? 'l' : 'L';
+          }
+        } else if (cmd == 'L' || cmd == 'l') {
+          if (nextF(a) && nextF(b)) { cur = (cmd == 'l') ? Pt2{cur.x + a, cur.y + b} : Pt2{a, b}; sub.push_back(cur); }
+          else break;
+        } else if (cmd == 'H' || cmd == 'h') {
+          if (nextF(a)) { cur.x = (cmd == 'h') ? (cur.x + a) : a; sub.push_back(cur); }
+          else break;
+        } else if (cmd == 'V' || cmd == 'v') {
+          if (nextF(a)) { cur.y = (cmd == 'v') ? (cur.y + a) : a; sub.push_back(cur); }
+          else break;
+        } else if (cmd == 'C' || cmd == 'c') {
+          if (nextF(a) && nextF(b) && nextF(c) && nextF(d2) && nextF(e) && nextF(f)) {
+            Pt2 p1 = (cmd == 'c') ? Pt2{cur.x + a, cur.y + b} : Pt2{a, b};
+            Pt2 p2 = (cmd == 'c') ? Pt2{cur.x + c, cur.y + d2} : Pt2{c, d2};
+            Pt2 p3 = (cmd == 'c') ? Pt2{cur.x + e, cur.y + f} : Pt2{e, f};
+            addCubic(sub, cur, p1, p2, p3); cur = p3;
+          } else break;
+        } else if (cmd == 'Q' || cmd == 'q') {
+          if (nextF(a) && nextF(b) && nextF(c) && nextF(d2)) {
+            Pt2 p1 = (cmd == 'q') ? Pt2{cur.x + a, cur.y + b} : Pt2{a, b};
+            Pt2 p2 = (cmd == 'q') ? Pt2{cur.x + c, cur.y + d2} : Pt2{c, d2};
+            addQuad(sub, cur, p1, p2); cur = p2;
+          } else break;
+        } else if (cmd == 'A' || cmd == 'a') {
+          float rx, ry, rot, la, sw;
+          if (nextF(rx) && nextF(ry) && nextF(rot) && nextF(la) && nextF(sw) && nextF(e) && nextF(f)) {
+            cur = (cmd == 'a') ? Pt2{cur.x + e, cur.y + f} : Pt2{e, f};
+            sub.push_back(cur);
+          } else break;
+        } else {
+          if (!nextF(a)) p++;
+        }
+      }
+      if (sub.size() >= 3) polys.push_back(std::move(sub));
+    }
+  }
+
+  if (polys.empty()) { errOut = "No vector shapes found in SVG: " + path; return false; }
+
+  float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
+  for (const auto& p : polys) for (const auto& pt : p) {
+    minX = std::min(minX, pt.x); maxX = std::max(maxX, pt.x);
+    minY = std::min(minY, pt.y); maxY = std::max(maxY, pt.y);
+  }
+  float bw = std::max(1e-4f, maxX - minX), bh = std::max(1e-4f, maxY - minY);
+  const int N = TEX_NI;
+  float pad = 16.0f;
+  float sc = (N - 2.0f * pad) / std::max(bw, bh);
+  float ox = (N - bw * sc) * 0.5f - minX * sc;
+  float oy = (N - bh * sc) * 0.5f - minY * sc;
+
+  std::vector<uint8_t> rgba((size_t)N * N * 4, 0);
+  std::vector<float> xs;
+  for (int py = 0; py < N; py++) {
+    float sy = (float)py + 0.5f;
+    xs.clear();
+    for (const auto& poly : polys) {
+      int n = (int)poly.size();
+      for (int i = 0, j = n - 1; i < n; j = i++) {
+        float y0 = poly[j].y * sc + oy, y1 = poly[i].y * sc + oy;
+        if ((y0 <= sy && y1 > sy) || (y1 <= sy && y0 > sy)) {
+          float x0 = poly[j].x * sc + ox, x1 = poly[i].x * sc + ox;
+          xs.push_back(x0 + (sy - y0) * (x1 - x0) / (y1 - y0));
+        }
+      }
+    }
+    std::sort(xs.begin(), xs.end());
+    for (size_t k = 0; k + 1 < xs.size(); k += 2) {
+      int xStart = std::clamp((int)std::ceil(xs[k]), 0, N - 1);
+      int xEnd = std::clamp((int)std::floor(xs[k + 1]), 0, N - 1);
+      for (int px = xStart; px <= xEnd; px++) {
+        size_t o = ((size_t)py * N + px) * 4;
+        rgba[o + 0] = 255; rgba[o + 1] = 255; rgba[o + 2] = 255; rgba[o + 3] = 255;
+      }
+    }
+  }
+  return uploadImageRaw(rgba.data(), N, N, layer, errOut);
+}
+
+// ============================================================================
+// 3D Mesh SDF Baker (OBJ/GLB/STL -> 64^3 surface voxelizer + BFS + 3D EDT)
+// ============================================================================
+static void edt1DVol(const float* f, float* d, int n, int* v, float* z) {
+  int k = 0;
+  v[0] = 0; z[0] = -1e20f; z[1] = 1e20f;
+  for (int q = 1; q < n; q++) {
+    float s = ((f[q] + (float)(q * q)) - (f[v[k]] + (float)(v[k] * v[k]))) / (float)(2 * q - 2 * v[k]);
+    while (s <= z[k]) {
+      k--;
+      s = ((f[q] + (float)(q * q)) - (f[v[k]] + (float)(v[k] * v[k]))) / (float)(2 * q - 2 * v[k]);
+    }
+    k++; v[k] = q; z[k] = s; z[k + 1] = 1e20f;
+  }
+  k = 0;
+  for (int q = 0; q < n; q++) {
+    while (z[k + 1] < (float)q) k++;
+    float dq = (float)(q - v[k]);
+    d[q] = dq * dq + f[v[k]];
+  }
+}
+
+bool TextureBank::bakeMeshSdf(const std::string& path, int slot, std::string& errOut) {
+  if (slot < 0 || slot >= MAX_MESH_SDF_SLOTS) { errOut = "Invalid Mesh SDF slot."; return false; }
+  ImportedMesh mesh;
+  if (!loadImportedMesh(path, mesh, errOut, 1.72f)) return false;
+  if (mesh.positions.size() < 9 || mesh.indices.size() < 3) { errOut = "Mesh has no triangles."; return false; }
+
+  // Center mesh tightly around (0, 0, 0) in [-0.86, 0.86]^3
+  auto getVert = [&](size_t vi) -> Vec3 {
+    size_t o = vi * 3;
+    if (o + 2 >= mesh.positions.size()) return {0, 0, 0};
+    return {mesh.positions[o], mesh.positions[o + 1], mesh.positions[o + 2]};
+  };
+  size_t nVerts = mesh.positions.size() / 3;
+  Vec3 bmin = getVert(0), bmax = getVert(0);
+  for (size_t vi = 1; vi < nVerts; vi++) {
+    Vec3 p = getVert(vi);
+    bmin.x = std::min(bmin.x, p.x); bmin.y = std::min(bmin.y, p.y); bmin.z = std::min(bmin.z, p.z);
+    bmax.x = std::max(bmax.x, p.x); bmax.y = std::max(bmax.y, p.y); bmax.z = std::max(bmax.z, p.z);
+  }
+  Vec3 cen = (bmin + bmax) * 0.5f;
+  float maxExt = std::max({bmax.x - bmin.x, bmax.y - bmin.y, bmax.z - bmin.z, 1e-4f});
+  float normScale = 1.68f / maxExt; // fits in [-0.84, +0.84]^3 with clean margin
+
+  const int N = MESH_SDF_RES;
+  const size_t N3 = (size_t)N * N * N;
+  std::vector<uint8_t> occ(N3, 0);
+
+  auto toVox = [&](Vec3 p) -> Vec3 {
+    Vec3 q = (p - cen) * normScale;
+    return {(q.x * 0.5f + 0.5f) * (float)(N - 1),
+            (q.y * 0.5f + 0.5f) * (float)(N - 1),
+            (q.z * 0.5f + 0.5f) * (float)(N - 1)};
+  };
+  auto markPt = [&](Vec3 vp) {
+    int ix = std::clamp((int)std::round(vp.x), 1, N - 2);
+    int iy = std::clamp((int)std::round(vp.y), 1, N - 2);
+    int iz = std::clamp((int)std::round(vp.z), 1, N - 2);
+    occ[(size_t)iz * N * N + (size_t)iy * N + ix] = 1;
+  };
+
+  // Surface voxelization by dense barycentric triangle sampling
+  for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
+    Vec3 v0 = toVox(getVert(mesh.indices[i + 0]));
+    Vec3 v1 = toVox(getVert(mesh.indices[i + 1]));
+    Vec3 v2 = toVox(getVert(mesh.indices[i + 2]));
+    float maxEdge = std::max({vLen(v1 - v0), vLen(v2 - v1), vLen(v0 - v2)});
+    int steps = std::clamp((int)std::ceil(maxEdge * 1.6f), 1, 64);
+    for (int a = 0; a <= steps; a++) {
+      float u = (float)a / (float)steps;
+      for (int b = 0; b <= steps - a; b++) {
+        float w = (float)b / (float)steps;
+        float t = 1.0f - u - w;
+        markPt(v0 * t + v1 * u + v2 * w);
+      }
+    }
+  }
+
+  // Flood-fill exterior from the 6 faces of the cube
+  std::vector<uint8_t> outside(N3, 0);
+  std::queue<int> q;
+  auto pushExt = [&](int x, int y, int z) {
+    int idx = (z * N + y) * N + x;
+    if (!occ[idx] && !outside[idx]) { outside[idx] = 1; q.push(idx); }
+  };
+  for (int i = 0; i < N; i++) {
+    for (int j = 0; j < N; j++) {
+      pushExt(i, j, 0); pushExt(i, j, N - 1);
+      pushExt(i, 0, j); pushExt(i, N - 1, j);
+      pushExt(0, i, j); pushExt(N - 1, i, j);
+    }
+  }
+  while (!q.empty()) {
+    int idx = q.front(); q.pop();
+    int x = idx % N, y = (idx / N) % N, z = idx / (N * N);
+    if (x > 0)     pushExt(x - 1, y, z);
+    if (x + 1 < N) pushExt(x + 1, y, z);
+    if (y > 0)     pushExt(x, y - 1, z);
+    if (y + 1 < N) pushExt(x, y + 1, z);
+    if (z > 0)     pushExt(x, y, z - 1);
+    if (z + 1 < N) pushExt(x, y, z + 1);
+  }
+
+  // Exact 3-pass 3D Euclidean Distance Transform to surface (and interior distance)
+  auto runEdt3D = [&](std::vector<float>& grid) {
+    std::vector<float> tmp(N), out(N), zBuf(N + 1);
+    std::vector<int> vBuf(N);
+    // X pass
+    for (int z = 0; z < N; z++) for (int y = 0; y < N; y++) {
+      float* row = &grid[(size_t)(z * N + y) * N];
+      edt1DVol(row, out.data(), N, vBuf.data(), zBuf.data());
+      std::memcpy(row, out.data(), (size_t)N * sizeof(float));
+    }
+    // Y pass
+    for (int z = 0; z < N; z++) for (int x = 0; x < N; x++) {
+      for (int y = 0; y < N; y++) tmp[y] = grid[(size_t)(z * N + y) * N + x];
+      edt1DVol(tmp.data(), out.data(), N, vBuf.data(), zBuf.data());
+      for (int y = 0; y < N; y++) grid[(size_t)(z * N + y) * N + x] = out[y];
+    }
+    // Z pass
+    for (int y = 0; y < N; y++) for (int x = 0; x < N; x++) {
+      for (int z = 0; z < N; z++) tmp[z] = grid[(size_t)(z * N + y) * N + x];
+      edt1DVol(tmp.data(), out.data(), N, vBuf.data(), zBuf.data());
+      for (int z = 0; z < N; z++) grid[(size_t)(z * N + y) * N + x] = out[z];
+    }
+  };
+
+  std::vector<float> dSurf(N3, 1e12f);
+  for (size_t i = 0; i < N3; i++) if (occ[i]) dSurf[i] = 0.0f;
+  runEdt3D(dSurf);
+
+  float voxSize = 2.0f / (float)(N - 1);
+  std::vector<float> sdf(N3);
+  for (size_t i = 0; i < N3; i++) {
+    float dist = std::sqrt(std::max(0.0f, dSurf[i])) * voxSize;
+    sdf[i] = outside[i] ? (dist - voxSize * 0.35f) : -(dist + voxSize * 0.35f);
+  }
+
+  glf.ActiveTexture(GL_TEXTURE8);
+  glBindTexture(GL_TEXTURE_3D, m_meshSdfTex);
+  glf.TexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, slot * N, N, N, N, GL_RED, GL_FLOAT, sdf.data());
+  glf.ActiveTexture(GL_TEXTURE0);
   return true;
 }
