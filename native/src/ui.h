@@ -54,6 +54,12 @@ struct UiContext {
   // Live Shift+Gizmo Array Duplicates
   std::vector<int> dupIds;
 
+  // Group resize snapshot (for drift-free 3D gizmo & Gizmo panel scaling of SHAPE_GROUP)
+  std::vector<Shape> dragGroupSnap;
+  float groupScaleUi = 1.0f;
+  Vec3 groupAxisScaleUi = {1.0f, 1.0f, 1.0f};
+  int groupPanelScaleId = -1;
+
   // Drag & Drop stroke from toolbar to 3D viewport
   int draggingStrokeType = -1;
 

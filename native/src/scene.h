@@ -483,6 +483,142 @@ inline Vec3 worldW2LToLocalEuler(const Mat3& worldW2L, const Mat3& pRot) {
   return matToEuler(m3Mul(worldW2L, m3Transpose(pRot)));
 }
 
+inline void collectGroupDescendants(const std::vector<Shape>& ops, int groupId,
+                                    std::vector<int>& outIndices, int depth = 0) {
+  if (depth >= 16) return;
+  for (int i = 0; i < (int)ops.size(); i++) {
+    if (ops[i].parentId == groupId) {
+      bool seen = false;
+      for (int idx : outIndices) if (idx == i) { seen = true; break; }
+      if (seen) continue;
+      outIndices.push_back(i);
+      if (ops[i].type == SHAPE_GROUP) {
+        collectGroupDescendants(ops, ops[i].id, outIndices, depth + 1);
+      }
+    }
+  }
+}
+
+// Resizes a SHAPE_GROUP and all of its descendant strokes/sub-groups around the group's local origin,
+// computing deterministically from a pre-drag snapshot `snapOps` to prevent cumulative drift.
+inline void applyGroupScaleFromSnapshot(std::vector<Shape>& ops,
+                                        const std::vector<Shape>& snapOps,
+                                        int groupId,
+                                        Vec3 scaleVec,
+                                        bool distOnly) {
+  if (ops.size() != snapOps.size()) return;
+  float fx = clampf(scaleVec.x, 0.05f, 10.0f);
+  float fy = clampf(scaleVec.y, 0.05f, 10.0f);
+  float fz = clampf(scaleVec.z, 0.05f, 10.0f);
+  float avgF = std::cbrt(fx * fy * fz);
+
+  // Scale group's own smooth-blend k when not in distance-only mode
+  for (int i = 0; i < (int)ops.size(); i++) {
+    if (ops[i].id == groupId && ops[i].type == SHAPE_GROUP) {
+      if (!distOnly) ops[i].k = clampf(snapOps[i].k * avgF, 0.0f, 1.6f);
+      break;
+    }
+  }
+
+  // Helper: rotation from `groupId` local frame to `node`'s parent local frame
+  auto parentRelRot = [&](const Shape& node) -> Mat3 {
+    std::vector<const Shape*> chain;
+    int pid = node.parentId;
+    for (int depth = 0; pid >= 0 && pid != groupId && depth < 16; depth++) {
+      const Shape* par = nullptr;
+      for (const auto& s : snapOps) if (s.id == pid) { par = &s; break; }
+      if (!par || par->type != SHAPE_GROUP) break;
+      chain.push_back(par);
+      pid = par->parentId;
+    }
+    Mat3 r;
+    for (int i = (int)chain.size() - 1; i >= 0; i--) {
+      r = m3Mul(rotM(chain[i]->rot), r);
+    }
+    return r;
+  };
+
+  std::vector<int> desc;
+  collectGroupDescendants(snapOps, groupId, desc);
+  for (int idx : desc) {
+    const Shape& src = snapOps[idx];
+    Shape& dst = ops[idx];
+    if (dst.id != src.id) continue;
+
+    Mat3 pRelR = parentRelRot(src);
+    // Scale position in group-local frame, then map back to parent-local frame
+    Vec3 pGrp = m3MulVec(m3Transpose(pRelR), src.pos);
+    pGrp = {pGrp.x * fx, pGrp.y * fy, pGrp.z * fz};
+    dst.pos = m3MulVec(pRelR, pGrp);
+
+    if (distOnly) continue;
+
+    Mat3 sRelR = m3Mul(rotM(src.rot), pRelR);
+    auto axisScale = [&](int row) -> float {
+      float ax = sRelR.m[row * 3 + 0] * fx;
+      float ay = sRelR.m[row * 3 + 1] * fy;
+      float az = sRelR.m[row * 3 + 2] * fz;
+      return std::sqrt(ax * ax + ay * ay + az * az);
+    };
+    float lsx = axisScale(0);
+    float lsy = axisScale(1);
+    float lsz = axisScale(2);
+    float u = std::cbrt(lsx * lsy * lsz);
+
+    if (src.type == SHAPE_GROUP) {
+      dst.k = clampf(src.k * u, 0.0f, 1.6f);
+      continue;
+    }
+
+    if (src.type == SHAPE_SPHERE) {
+      dst.size = {clampf(src.size.x * u, 0.01f, 16.0f),
+                  clampf(src.size.y * u, 0.01f, 16.0f),
+                  clampf(src.size.z * u, 0.01f, 16.0f)};
+    } else if (src.type == SHAPE_CYLINDER || src.type == SHAPE_CONE ||
+               src.type == SHAPE_CAPSULE || src.type == SHAPE_HEXPRISM ||
+               src.type == SHAPE_PYRAMID) {
+      float rSc = std::sqrt(lsx * lsz);
+      dst.size = {clampf(src.size.x * rSc, 0.01f, 16.0f),
+                  clampf(src.size.y * lsy, 0.01f, 16.0f),
+                  clampf(src.size.z * lsz, 0.01f, 16.0f)};
+    } else if (src.type == SHAPE_TORUS) {
+      float rSc = std::sqrt(lsx * lsz);
+      dst.size = {clampf(src.size.x * rSc, 0.01f, 16.0f),
+                  clampf(src.size.y * u,   0.01f, 16.0f),
+                  clampf(src.size.z * lsz, 0.01f, 16.0f)};
+    } else if (src.type == SHAPE_CURVE) {
+      Mat3 invSRelR = m3Transpose(sRelR);
+      for (int k = 0; k < 8; k++) {
+        Vec3 cpGrp = m3MulVec(invSRelR, src.cp[k]);
+        cpGrp = {cpGrp.x * fx, cpGrp.y * fy, cpGrp.z * fz};
+        dst.cp[k] = m3MulVec(sRelR, cpGrp);
+        if (dst.curve2D) dst.cp[k].z = 0.0f;
+        dst.cr[k] = clampf(src.cr[k] * u, 0.005f, 4.0f);
+      }
+      dst.size = {clampf(src.size.x * lsx, 0.01f, 16.0f),
+                  clampf(src.size.y * lsy, 0.01f, 16.0f),
+                  clampf(src.size.z * lsz, 0.01f, 16.0f)};
+    } else {
+      // SHAPE_BOX, SHAPE_ELLIPSOID, SHAPE_IMAGE, SHAPE_TEXT, SHAPE_TRAPEZOID
+      dst.size = {clampf(src.size.x * lsx, 0.01f, 16.0f),
+                  clampf(src.size.y * lsy, 0.01f, 16.0f),
+                  clampf(src.size.z * lsz, 0.01f, 16.0f)};
+      if (src.type == SHAPE_TRAPEZOID) {
+        dst.trapTopWidth  = std::max(0.0f, src.trapTopWidth * lsx);
+        dst.trapTopOffset = src.trapTopOffset * lsx;
+      }
+    }
+
+    dst.rnd = clampf(src.rnd * u, 0.0f, 2.0f);
+    dst.k = clampf(src.k * u, 0.0f, 1.6f);
+    dst.shell = clampf(src.shell * u, 0.0f, 2.0f);
+    dst.hole = clampf(src.hole * u, 0.0f, 8.0f);
+    dst.arraySpacing = clampf(src.arraySpacing * u, 0.01f, 20.0f);
+    if (std::abs(src.twist) > 1e-5f) dst.twist = src.twist / std::max(0.05f, lsy);
+    if (std::abs(src.bend)  > 1e-5f) dst.bend  = src.bend  / std::max(0.05f, u);
+  }
+}
+
 inline std::vector<FlatEntry> flattenScene(const std::vector<Shape>& ops) {
   std::vector<FlatEntry> out;
   auto findById = [&](int id) -> const Shape* {

@@ -921,6 +921,7 @@ static void drawGizmosAndViewCube(UiContext& ui, SceneState& state, int winW, in
       ui.gizmoDragging = true; ui.gizmoActiveKind = 8;
       ui.dragStartSize = o->size; ui.dragStartPos = o->pos; ui.dragStartRot = o->rot;
       ui.dragStartMouseX = io.MousePos.x; ui.dragStartMouseY = io.MousePos.y;
+      if (o->type == SHAPE_GROUP) ui.dragGroupSnap = state.ops;
       if (io.KeyShift && state.arrayDupCount > 1) spawnArrayDupsIfNeeded(ui, state, o);
     }
     if (!ui.gizmoDragging && state.gizmoMode == 3 && std::hypot(io.MousePos.x - cx, io.MousePos.y - cy) < 18.0f) {
@@ -936,6 +937,7 @@ static void drawGizmosAndViewCube(UiContext& ui, SceneState& state, int winW, in
             ui.gizmoDragging = true; ui.gizmoActiveKind = (state.gizmoMode == 0) ? 1 : 3; ui.gizmoAxis = a;
             ui.dragAxisVec = ax; ui.dragStartPos = o->pos; ui.dragStartSize = o->size; ui.dragStartRot = o->rot;
             ui.dragWorldP0 = wp; ui.dragR0 = R;
+            if (ui.gizmoActiveKind == 3 && o->type == SHAPE_GROUP) ui.dragGroupSnap = state.ops;
             if (io.KeyShift && state.arrayDupCount > 1) spawnArrayDupsIfNeeded(ui, state, o);
           }
           break;
@@ -996,9 +998,21 @@ static void drawGizmosAndViewCube(UiContext& ui, SceneState& state, int winW, in
       } else if (ui.gizmoActiveKind == 3) {
         float t1;
         if (axisParam(ui.dragWorldP0, ui.dragAxisVec, ro, rd, t1)) {
-          if (state.scaleDistMode) o->pos = ui.dragStartPos * clampf(1.0f + (t1 - ui.dragT0), 0.1f, 4.0f);
-          else o->size[ui.gizmoAxis] = clampf(snapV(ui.dragStartSize[ui.gizmoAxis] + (t1 - ui.dragT0)), 0.02f, 4.0f);
-          updateArrayDups(ui, state, o); state.sceneDirty = state.renderDirty = true;
+          if (o->type == SHAPE_GROUP && ui.dragGroupSnap.size() == state.ops.size()) {
+            float fac = clampf(1.0f + (t1 - ui.dragT0), 0.10f, 5.0f);
+            if (snap) fac = std::max(0.10f, std::round(fac / 0.1f) * 0.1f);
+            Vec3 sv = {1.0f, 1.0f, 1.0f};
+            sv[ui.gizmoAxis] = fac;
+            applyGroupScaleFromSnapshot(state.ops, ui.dragGroupSnap, o->id, sv, state.scaleDistMode);
+            static const char* AXN[3] = {"X", "Y", "Z"};
+            char hb[64]; std::snprintf(hb, sizeof(hb), "Group Scale %s: %.2fx", AXN[ui.gizmoAxis], fac);
+            ui.gizmoHudText = hb;
+            state.sceneDirty = state.renderDirty = true;
+          } else {
+            if (state.scaleDistMode) o->pos = ui.dragStartPos * clampf(1.0f + (t1 - ui.dragT0), 0.1f, 4.0f);
+            else o->size[ui.gizmoAxis] = clampf(snapV(ui.dragStartSize[ui.gizmoAxis] + (t1 - ui.dragT0)), 0.02f, 4.0f);
+            updateArrayDups(ui, state, o); state.sceneDirty = state.renderDirty = true;
+          }
         }
       } else if (ui.gizmoActiveKind == 4) {
         Vec3 h;
@@ -1038,12 +1052,19 @@ static void drawGizmosAndViewCube(UiContext& ui, SceneState& state, int winW, in
           ui.gizmoHudText = hb;
         }
       } else if (ui.gizmoActiveKind == 8) {
-        float fac = clampf(1.0f + (io.MousePos.x - ui.dragStartMouseX) * 0.008f, 0.15f, 4.0f);
-        o->size = {clampf(ui.dragStartSize.x * fac, 0.02f, 4.0f),
-                   clampf(ui.dragStartSize.y * fac, 0.02f, 4.0f),
-                   clampf(ui.dragStartSize.z * fac, 0.02f, 4.0f)};
-        updateArrayDups(ui, state, o); state.sceneDirty = state.renderDirty = true;
-        char hb[64]; std::snprintf(hb, sizeof(hb), "Uniform Scale: %.2fx", fac); ui.gizmoHudText = hb;
+        float fac = clampf(1.0f + (io.MousePos.x - ui.dragStartMouseX) * 0.008f, 0.10f, 5.0f);
+        if (snap) fac = std::max(0.10f, std::round(fac / 0.1f) * 0.1f);
+        if (o->type == SHAPE_GROUP && ui.dragGroupSnap.size() == state.ops.size()) {
+          applyGroupScaleFromSnapshot(state.ops, ui.dragGroupSnap, o->id, {fac, fac, fac}, state.scaleDistMode);
+          state.sceneDirty = state.renderDirty = true;
+          char hb[64]; std::snprintf(hb, sizeof(hb), "Group Scale: %.2fx", fac); ui.gizmoHudText = hb;
+        } else {
+          o->size = {clampf(ui.dragStartSize.x * fac, 0.02f, 4.0f),
+                     clampf(ui.dragStartSize.y * fac, 0.02f, 4.0f),
+                     clampf(ui.dragStartSize.z * fac, 0.02f, 4.0f)};
+          updateArrayDups(ui, state, o); state.sceneDirty = state.renderDirty = true;
+          char hb[64]; std::snprintf(hb, sizeof(hb), "Uniform Scale: %.2fx", fac); ui.gizmoHudText = hb;
+        }
       } else if (ui.gizmoActiveKind == 9) {
         o->rnd = clampf(ui.dragStartVal + (io.MousePos.x - ui.dragStartMouseX) * 0.0025f, 0.0f, 0.5f);
         state.sceneDirty = state.renderDirty = true;
@@ -1058,7 +1079,7 @@ static void drawGizmosAndViewCube(UiContext& ui, SceneState& state, int winW, in
       if (ui.gizmoActiveKind == 1) {
         static const char* AXN[3] = {"X","Y","Z"};
         char hb[64]; std::snprintf(hb, sizeof(hb), "Move %s: %.2f", AXN[ui.gizmoAxis], o->pos[ui.gizmoAxis]); ui.gizmoHudText = hb;
-      } else if (ui.gizmoActiveKind == 3) {
+      } else if (ui.gizmoActiveKind == 3 && o->type != SHAPE_GROUP) {
         static const char* AXN[3] = {"X","Y","Z"};
         char hb[64]; std::snprintf(hb, sizeof(hb), "Scale %s: %.2f", AXN[ui.gizmoAxis], o->size[ui.gizmoAxis]); ui.gizmoHudText = hb;
       } else if (ui.gizmoActiveKind == 5) {
@@ -1074,7 +1095,7 @@ static void drawGizmosAndViewCube(UiContext& ui, SceneState& state, int winW, in
         fg->AddText(hp, IM_COL32(248, 210, 120, 255), ui.gizmoHudText.c_str());
       }
     } else {
-      ui.gizmoDragging = false; ui.dupIds.clear(); ui.gizmoHudText.clear(); state.commitUndo();
+      ui.gizmoDragging = false; ui.dupIds.clear(); ui.dragGroupSnap.clear(); ui.gizmoHudText.clear(); state.commitUndo();
     }
   }
 }
@@ -2071,7 +2092,80 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
     if (o) {
       bool chg = false;
       ImGui::Separator();
-      if (o->type != SHAPE_GROUP && o->type != SHAPE_CURVE) {
+      if (o->type == SHAPE_GROUP) {
+        if (ui.groupPanelScaleId != o->id) {
+          ui.groupPanelScaleId = o->id;
+          ui.groupScaleUi = 1.0f;
+          ui.groupAxisScaleUi = {1.0f, 1.0f, 1.0f};
+          if (!ui.gizmoDragging) ui.dragGroupSnap.clear();
+        }
+        std::vector<int> desc;
+        collectGroupDescendants(state.ops, o->id, desc);
+        int leafCount = 0;
+        for (int idx : desc) if (state.ops[idx].type != SHAPE_GROUP) leafCount++;
+
+        ImGui::TextColored(ImVec4(0.95f, 0.72f, 0.36f, 1.0f), "Group Resize (%d strokes)", leafCount);
+        ImGui::PushItemWidth(-1);
+        bool uEdit = ImGui::DragFloat("##grp_uscale", &ui.groupScaleUi, 0.01f, 0.10f, 5.0f, "Uniform: %.2fx");
+        if (ImGui::IsItemActivated()) ui.dragGroupSnap = state.ops;
+        if (uEdit) {
+          if (ui.dragGroupSnap.size() != state.ops.size()) ui.dragGroupSnap = state.ops;
+          float f = clampf(ui.groupScaleUi, 0.10f, 5.0f);
+          applyGroupScaleFromSnapshot(state.ops, ui.dragGroupSnap, o->id, {f, f, f}, state.scaleDistMode);
+          chg = true;
+        }
+        if (ImGui::IsItemDeactivatedAfterEdit()) {
+          ui.groupScaleUi = 1.0f;
+          ui.dragGroupSnap.clear();
+          state.commitUndo();
+        }
+        ImGui::PopItemWidth();
+
+        // One-click uniform scale multipliers
+        auto quickScaleBtn = [&](const char* lbl, float f) {
+          if (ImGui::SmallButton(lbl)) {
+            std::vector<Shape> snap = state.ops;
+            applyGroupScaleFromSnapshot(state.ops, snap, o->id, {f, f, f}, state.scaleDistMode);
+            state.commitUndo();
+            chg = true;
+          }
+        };
+        quickScaleBtn("0.5x##gs", 0.5f); ImGui::SameLine(0, 3);
+        quickScaleBtn("0.75x##gs", 0.75f); ImGui::SameLine(0, 3);
+        quickScaleBtn("1.25x##gs", 1.25f); ImGui::SameLine(0, 3);
+        quickScaleBtn("1.5x##gs", 1.5f); ImGui::SameLine(0, 3);
+        quickScaleBtn("2x##gs", 2.0f);
+
+        // Per-axis group resize (X / Y / Z)
+        ImGui::TextDisabled("Axis Scale (X / Y / Z)");
+        float aw = (ImGui::GetContentRegionAvail().x - 8.0f) / 3.0f;
+        static const char* AX_ID[3]  = {"##gsx", "##gsy", "##gsz"};
+        static const char* AX_FMT[3] = {"X:%.2f", "Y:%.2f", "Z:%.2f"};
+        static const ImU32 AX_COL[3] = {IM_COL32(220,85,85,255), IM_COL32(90,200,115,255), IM_COL32(95,155,235,255)};
+        for (int a = 0; a < 3; a++) {
+          if (a > 0) ImGui::SameLine(0, 4);
+          ImGui::PushItemWidth(aw);
+          ImGui::PushStyleColor(ImGuiCol_Text, AX_COL[a]);
+          bool aEdit = ImGui::DragFloat(AX_ID[a], &ui.groupAxisScaleUi[a], 0.01f, 0.10f, 5.0f, AX_FMT[a]);
+          ImGui::PopStyleColor();
+          ImGui::PopItemWidth();
+          if (ImGui::IsItemActivated()) ui.dragGroupSnap = state.ops;
+          if (aEdit) {
+            if (ui.dragGroupSnap.size() != state.ops.size()) ui.dragGroupSnap = state.ops;
+            Vec3 sv = {clampf(ui.groupAxisScaleUi.x, 0.10f, 5.0f),
+                       clampf(ui.groupAxisScaleUi.y, 0.10f, 5.0f),
+                       clampf(ui.groupAxisScaleUi.z, 0.10f, 5.0f)};
+            applyGroupScaleFromSnapshot(state.ops, ui.dragGroupSnap, o->id, sv, state.scaleDistMode);
+            chg = true;
+          }
+          if (ImGui::IsItemDeactivatedAfterEdit()) {
+            ui.groupAxisScaleUi = {1.0f, 1.0f, 1.0f};
+            ui.dragGroupSnap.clear();
+            state.commitUndo();
+          }
+        }
+        ImGui::Separator();
+      } else if (o->type != SHAPE_CURVE) {
         chg |= rayAxisVec3("Size", o->size, 0.01f, 0.02f, 4.0f, 0.5f, state);
       }
       chg |= rayAxisVec3("Position", o->pos, 0.01f, -8.0f, 8.0f, 0.0f, state);

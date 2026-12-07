@@ -783,9 +783,39 @@ int runGroupGizmoTestCli() {
 
   float posErr1 = vecErr(targetWp, f1.worldPos);
   float rotErr1 = matErr(targetW2L, f1.R);
-  bool ok = (posErr0 < 1e-4f && rotErr0 < 1e-4f && posErr1 < 1e-4f && rotErr1 < 1e-4f);
-  std::printf("GROUP_GIZMO_%s posErr=%.6f rotErr=%.6f roundTripPosErr=%.6f roundTripRotErr=%.6f\n",
-              ok ? "PASS" : "FAIL", posErr0, rotErr0, posErr1, rotErr1);
+
+  // Also test recursive group resize (multi-stroke nested rotated group + curve)
+  Shape crv = state.mk("LeafCurve", SHAPE_CURVE);
+  crv.parentId = state.ops[1].id;
+  crv.pos = {0.20f, 0.30f, -0.10f};
+  crv.cp[0] = {0.0f, 0.0f, 0.0f};
+  crv.cp[1] = {0.3f, 0.4f, 0.1f};
+  crv.cp[2] = {0.6f, 0.1f, -0.2f};
+  crv.cr[0] = 0.05f; crv.cr[1] = 0.08f; crv.cr[2] = 0.04f;
+  crv.rnd = 0.03f; crv.k = 0.06f;
+  state.ops.push_back(crv);
+
+  std::vector<Shape> snapBefore = state.ops;
+  Vec3 rootWPos; Mat3 rootW2L;
+  computeShapeWorldTransform(snapBefore, snapBefore[0], rootWPos, rootW2L);
+  Vec3 leafWPosBefore; Mat3 leafW2LBefore;
+  computeShapeWorldTransform(snapBefore, snapBefore[3], leafWPosBefore, leafW2LBefore);
+  float distBefore = vLen(leafWPosBefore - rootWPos);
+
+  applyGroupScaleFromSnapshot(state.ops, snapBefore, state.ops[0].id, {2.0f, 2.0f, 2.0f}, false);
+  Vec3 leafWPosAfter; Mat3 leafW2LAfter;
+  computeShapeWorldTransform(state.ops, state.ops[3], leafWPosAfter, leafW2LAfter);
+  float distAfter = vLen(leafWPosAfter - rootWPos);
+  float scaleDistErr = std::abs(distAfter - distBefore * 2.0f);
+  float scaleSizeErr = vecErr(state.ops[3].size, snapBefore[3].size * 2.0f);
+  float scaleCurveErr = vecErr(state.ops[4].cp[1], snapBefore[4].cp[1] * 2.0f) +
+                        std::abs(state.ops[4].cr[1] - snapBefore[4].cr[1] * 2.0f);
+
+  bool ok = (posErr0 < 1e-4f && rotErr0 < 1e-4f && posErr1 < 1e-4f && rotErr1 < 1e-4f &&
+             scaleDistErr < 1e-4f && scaleSizeErr < 1e-4f && scaleCurveErr < 1e-4f);
+  std::printf("GROUP_GIZMO_%s posErr=%.6f rotErr=%.6f roundTripPosErr=%.6f roundTripRotErr=%.6f groupScaleErr=%.6f\n",
+              ok ? "PASS" : "FAIL", posErr0, rotErr0, posErr1, rotErr1,
+              std::max({scaleDistErr, scaleSizeErr, scaleCurveErr}));
   return ok ? 0 : 1;
 }
 
