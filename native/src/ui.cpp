@@ -2826,6 +2826,51 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
         }
         ImGui::PopStyleVar(2);
         ImGui::PopID();
+
+        // High-Detail 1K PBR Texture Library (auto-loaded from textures/pbr_library/)
+        const auto& hdLib = texBank.hdTextures();
+        if (!hdLib.empty()) {
+          ImGui::Spacing();
+          ImGui::TextColored(ImVec4(0.95f, 0.72f, 0.36f, 1.0f), "HD PBR Textures (%d)", (int)hdLib.size());
+          static int hdCatIdx = 0;
+          static const char* HD_CATS[] = {"All", "Wood", "Metal", "Tiles", "Stone & Ground", "Fabric & Leather", "Misc"};
+          ImGui::SetNextItemWidth(-1);
+          ImGui::Combo("##hd_cat", &hdCatIdx, HD_CATS, 7);
+          ImGui::BeginChild("##hd_tex_list", ImVec2(0, 145.0f * ui.uiScale), true);
+          for (int hi = 0; hi < (int)hdLib.size(); hi++) {
+            const auto& e = hdLib[hi];
+            if (hdCatIdx > 0 && e.category != HD_CATS[hdCatIdx]) continue;
+            bool isCur = (o->decSlot >= BUILTIN_DEC_COUNT && o->decSlot < TOTAL_DEC_SLOTS &&
+                          texBank.decPath(o->decSlot - BUILTIN_DEC_COUNT) == e.fullPath);
+            if (isCur) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.96f, 0.75f, 0.36f, 1.0f));
+            char hlbl[96];
+            std::snprintf(hlbl, sizeof(hlbl), "%s##hdtex_%d", e.name.c_str(), hi);
+            if (ImGui::Selectable(hlbl, isCur)) {
+              int slot = texBank.findOrAllocDecSlotForPath(state.ops, e.fullPath);
+              std::string err;
+              bool alreadyLoaded = (texBank.decPath(slot - BUILTIN_DEC_COUNT) == e.fullPath);
+              if (alreadyLoaded || texBank.loadDecal(e.fullPath, slot, err)) {
+                o->decSlot = slot;
+                o->decMode = 1; // Box Triplanar
+                o->decAlpha = 1.0f;
+                o->roughness = e.roughness;
+                o->metallic = e.metallic;
+                o->col = {0.95f, 0.95f, 0.95f};
+                state.commitUndo("Apply HD Texture: " + e.name);
+                state.statusMsg = "Applied HD PBR texture: " + e.name;
+                chg = true;
+              } else {
+                state.statusMsg = err;
+              }
+            }
+            if (isCur) ImGui::PopStyleColor();
+            if (ImGui::IsItemHovered()) {
+              ImGui::SetTooltip("%s (%s)\nRoughness: %.2f | Metallic: %.2f", e.name.c_str(), e.category.c_str(), e.roughness, e.metallic);
+            }
+          }
+          ImGui::EndChild();
+        }
+
         ImGui::Spacing();
         if (ImGui::Button("+ Custom PNG / JPG...", ImVec2(-1, 0))) applyDecalToSelected(state, texBank, o);
         if (o->decSlot >= 0) {
@@ -2863,6 +2908,18 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
         r |= rayAxisVec3("Rim Pos", G.rimLightPos, 0.1f, -8.0f, 8.0f, 0.0f, state);
       }
       r |= rayToggle(texBank, "Use HDRI", G.useHdri);
+      if (!texBank.indoorHdriPath().empty()) {
+        if (ImGui::Button("Load Indoor Studio HDRI", ImVec2(-1, 0))) {
+          std::string err;
+          if (texBank.loadHdri(texBank.indoorHdriPath(), err)) {
+            G.useHdri = true;
+            state.statusMsg = "Loaded IndoorEnvironmentHDRI018.";
+            r = true;
+          } else {
+            state.statusMsg = err;
+          }
+        }
+      }
       if (G.useHdri) {
         r |= raySliderFloat(texBank, "HDRI Rot", G.hdriRot, 0.0f, 360.0f, 0.0f, state, "%.0f deg");
         if (ImGui::Button("Load .hdr...", ImVec2(105, 0))) {

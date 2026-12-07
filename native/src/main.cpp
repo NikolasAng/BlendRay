@@ -144,6 +144,7 @@ int main(int argc, char** argv) {
   texBank.loadIconSheet(getExeDir() + "/assets/buttons1.png");
   texBank.loadSliderSheet(getExeDir() + "/assets/sliders_sheet.png");
   texBank.loadLogo(getExeDir() + "/assets/blendray_logo.png", win);
+  texBank.scanHdTextureLibrary(getExeDir());
 
   SceneState state;
   state.loadPresetTokamak(); // Start with the mechanical Tokamak Fusion Core in Model mode!

@@ -8,6 +8,7 @@
 #include <queue>
 #include <sstream>
 #include <cctype>
+#include <filesystem>
 
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
@@ -1256,4 +1257,67 @@ bool TextureBank::bakeMeshSdf(const std::string& path, int slot, std::string& er
   glf.TexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, slot * N, N, N, N, GL_RED, GL_FLOAT, sdf.data());
   glf.ActiveTexture(GL_TEXTURE0);
   return true;
+}
+
+int TextureBank::findOrAllocDecSlotForPath(const std::vector<Shape>& ops, const std::string& fullPath) const {
+  // Reuse slot if this HD texture is already uploaded to GPU
+  for (int ci = 0; ci < MAX_CUSTOM_DEC_SLOTS; ci++) {
+    if (!m_decPaths[ci].empty() && m_decPaths[ci] == fullPath) {
+      return BUILTIN_DEC_COUNT + ci;
+    }
+  }
+  // Otherwise pick an unused custom slot
+  int freeSlot = findFreeDecSlot(ops, -1);
+  if (freeSlot >= BUILTIN_DEC_COUNT) return freeSlot;
+  // Fallback: overwrite last slot
+  return BUILTIN_DEC_COUNT + MAX_CUSTOM_DEC_SLOTS - 1;
+}
+
+int TextureBank::scanHdTextureLibrary(const std::string& exeDir) {
+  m_hdTextures.clear();
+  m_indoorHdriPath.clear();
+  namespace fs = std::filesystem;
+  std::vector<fs::path> roots;
+  if (!exeDir.empty()) {
+    fs::path ep(exeDir);
+    roots.push_back(ep / "textures");
+    roots.push_back(ep.parent_path() / "textures");
+    roots.push_back(ep.parent_path().parent_path() / "textures");
+  }
+  roots.push_back(fs::current_path() / "textures");
+
+  fs::path foundTexRoot;
+  for (const auto& r : roots) {
+    std::error_code ec;
+    if (fs::is_regular_file(r / "pbr_library" / "library.txt", ec)) {
+      foundTexRoot = r;
+      break;
+    }
+  }
+  if (foundTexRoot.empty()) return 0;
+
+  std::error_code ec;
+  fs::path hdriCandidate = foundTexRoot / "hdri" / "IndoorEnvironmentHDRI018_1K_TONEMAPPED.jpg";
+  if (fs::is_regular_file(hdriCandidate, ec)) m_indoorHdriPath = hdriCandidate.string();
+
+  std::ifstream ifs(foundTexRoot / "pbr_library" / "library.txt");
+  std::string line;
+  while (std::getline(ifs, line)) {
+    if (line.empty()) continue;
+    std::vector<std::string> parts;
+    std::stringstream ss(line);
+    std::string tok;
+    while (std::getline(ss, tok, '|')) parts.push_back(tok);
+    if (parts.size() < 5) continue;
+    fs::path imgP = foundTexRoot / "pbr_library" / parts[2];
+    if (!fs::is_regular_file(imgP, ec)) continue;
+    HdTextureEntry e;
+    e.name = parts[0];
+    e.category = parts[1];
+    e.fullPath = imgP.string();
+    e.roughness = clampf(std::strtof(parts[3].c_str(), nullptr), 0.05f, 0.95f);
+    e.metallic  = clampf(std::strtof(parts[4].c_str(), nullptr), 0.0f, 1.0f);
+    m_hdTextures.push_back(std::move(e));
+  }
+  return (int)m_hdTextures.size();
 }

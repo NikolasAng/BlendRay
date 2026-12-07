@@ -30,4 +30,5 @@ plugins/ai_worker/llama_bin/
 plugins/ai_worker/dataset/
 plugins/ai_worker/weights/
 ai_drafts/
+textures/
 *.pyc
