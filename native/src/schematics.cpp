@@ -1,6 +1,14 @@
 #include "schematics.h"
-#include <cmath>
+#include "sdf_ai_runner.h"
 #include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <vector>
+
+namespace fs = std::filesystem;
 
 const char* SCHEMATIC_CATEGORIES[SCHEMATIC_CAT_COUNT] = {
   "Furniture",
@@ -156,10 +164,178 @@ struct SB {
   void coat(float v = 0.85f) { st.ops.back().clearcoat = v; }
 };
 
+static std::vector<ExternalSchematic> gExternalSchematics;
+
+bool findJsonFieldPos(const std::string& line, const std::string& key, size_t& valStart) {
+  std::string pat = "\"" + key + "\"";
+  size_t pos = 0;
+  bool inStr = false;
+  int depth = 0;
+  while (pos < line.size()) {
+    char c = line[pos];
+    if (inStr) {
+      if (c == '\\' && pos + 1 < line.size()) { pos += 2; continue; }
+      if (c == '"') inStr = false;
+      pos++;
+      continue;
+    }
+    if (depth == 1 && pos + pat.size() <= line.size() && line.compare(pos, pat.size(), pat) == 0) {
+      size_t q = pos + pat.size();
+      while (q < line.size() && std::isspace((unsigned char)line[q])) q++;
+      if (q < line.size() && line[q] == ':') {
+        q++;
+        while (q < line.size() && std::isspace((unsigned char)line[q])) q++;
+        valStart = q;
+        return true;
+      }
+    }
+    if (c == '"') { inStr = true; pos++; continue; }
+    if (c == '{') depth++;
+    else if (c == '}') depth--;
+    pos++;
+  }
+  return false;
+}
+
+bool extractJsonStringField(const std::string& line, const std::string& key, std::string& out) {
+  size_t p = 0;
+  if (!findJsonFieldPos(line, key, p) || p >= line.size() || line[p] != '"') return false;
+  p++;
+  out.clear();
+  while (p < line.size()) {
+    char c = line[p++];
+    if (c == '"') return true;
+    if (c == '\\' && p < line.size()) {
+      char e = line[p++];
+      switch (e) {
+        case '"': out.push_back('"'); break;
+        case '\\': out.push_back('\\'); break;
+        case '/': out.push_back('/'); break;
+        case 'n': out.push_back('\n'); break;
+        case 'r': out.push_back('\r'); break;
+        case 't': out.push_back('\t'); break;
+        default: out.push_back(e); break;
+      }
+    } else {
+      out.push_back(c);
+    }
+  }
+  return false;
+}
+
+bool extractJsonIntField(const std::string& line, const std::string& key, int& out) {
+  size_t p = 0;
+  if (!findJsonFieldPos(line, key, p) || p >= line.size()) return false;
+  char* endPtr = nullptr;
+  long v = std::strtol(line.data() + p, &endPtr, 10);
+  if (endPtr == line.data() + p) return false;
+  out = (int)v;
+  return true;
+}
+
+bool extractJsonObjField(const std::string& line, const std::string& key, std::string& out) {
+  size_t p = 0;
+  if (!findJsonFieldPos(line, key, p) || p >= line.size() || line[p] != '{') return false;
+  size_t start = p;
+  int depth = 0;
+  bool inStr = false;
+  while (p < line.size()) {
+    char c = line[p];
+    if (inStr) {
+      if (c == '\\' && p + 1 < line.size()) { p += 2; continue; }
+      if (c == '"') inStr = false;
+    } else {
+      if (c == '"') inStr = true;
+      else if (c == '{') depth++;
+      else if (c == '}') {
+        depth--;
+        if (depth == 0) {
+          out = line.substr(start, p - start + 1);
+          return true;
+        }
+      }
+    }
+    p++;
+  }
+  return false;
+}
+
 } // namespace
 
+int loadExternalSchematicsDb(const std::string& exeDir) {
+  gExternalSchematics.clear();
+  std::vector<fs::path> candidates = {
+    fs::path(exeDir) / ".." / ".." / "plugins" / "ai_worker" / "schematics_db.jsonl",
+    fs::path(exeDir) / ".." / "plugins" / "ai_worker" / "schematics_db.jsonl",
+    fs::path(exeDir) / "plugins" / "ai_worker" / "schematics_db.jsonl",
+    fs::path("plugins") / "ai_worker" / "schematics_db.jsonl",
+  };
+  fs::path found;
+  std::error_code ec;
+  for (const auto& c : candidates) {
+    if (fs::exists(c, ec) && fs::is_regular_file(c, ec)) {
+      found = c;
+      break;
+    }
+  }
+  if (found.empty()) return 0;
+
+  std::ifstream ifs(found);
+  if (!ifs) return 0;
+
+  std::string line;
+  while (std::getline(ifs, line)) {
+    if (line.empty()) continue;
+    ExternalSchematic ex;
+    if (!extractJsonStringField(line, "name", ex.name) || ex.name.empty()) continue;
+    if (!extractJsonIntField(line, "catIdx", ex.catIdx)) ex.catIdx = 0;
+    ex.catIdx = std::clamp(ex.catIdx, 0, SCHEMATIC_CAT_COUNT - 1);
+    extractJsonStringField(line, "prompt", ex.prompt);
+    if (!extractJsonObjField(line, "output", ex.outputJson) || ex.outputJson.empty()) continue;
+    gExternalSchematics.push_back(std::move(ex));
+  }
+  return (int)gExternalSchematics.size();
+}
+
+int totalSchematicCount() {
+  return SCHEMATIC_COUNT + (int)gExternalSchematics.size();
+}
+
+const char* schematicName(int idx) {
+  if (idx >= 0 && idx < SCHEMATIC_COUNT) return SCHEMATICS[idx].name;
+  int ei = idx - SCHEMATIC_COUNT;
+  if (ei >= 0 && ei < (int)gExternalSchematics.size()) return gExternalSchematics[ei].name.c_str();
+  return "";
+}
+
+int schematicCatIdx(int idx) {
+  if (idx >= 0 && idx < SCHEMATIC_COUNT) return SCHEMATICS[idx].catIdx;
+  int ei = idx - SCHEMATIC_COUNT;
+  if (ei >= 0 && ei < (int)gExternalSchematics.size()) return gExternalSchematics[ei].catIdx;
+  return 0;
+}
+
+const ExternalSchematic* getExternalSchematic(int idx) {
+  int ei = idx - SCHEMATIC_COUNT;
+  if (ei >= 0 && ei < (int)gExternalSchematics.size()) return &gExternalSchematics[ei];
+  return nullptr;
+}
+
 void spawnSchematic(SceneState& state, int idx, Vec3 origin) {
-  if (idx < 0 || idx >= SCHEMATIC_COUNT) return;
+  int total = totalSchematicCount();
+  if (idx < 0 || idx >= total) return;
+  if (idx >= SCHEMATIC_COUNT) {
+    const ExternalSchematic* ext = getExternalSchematic(idx);
+    if (!ext) return;
+    std::string gName, err;
+    int cnt = 0;
+    if (importGeneratedSdfJsonString(ext->outputJson, state, false, gName, cnt, err, origin)) {
+      state.statusMsg = "Added schematic: " + ext->name;
+    } else if (!err.empty()) {
+      state.statusMsg = "Schematic error: " + err;
+    }
+    return;
+  }
   if ((int)state.ops.size() + 48 >= MAX_GPU_SHAPES) {
     state.statusMsg = "Scene shape limit reached (512).";
     return;

@@ -4,8 +4,9 @@ BlendRay keeps its C++ engine lightweight and isolated from Python/ML runtimes. 
 
 ## Backends Supported
 0. **AI SDF Generator** (`sdf_composer.cpp` + `sdf_generator.py`):
-   - **Instant Composer (Offline, 0 MB, <5 ms)** — parametric prompt-to-SDF composer built into C++.
-   - **Small Model (1.5B GGUF, no Ollama required)** — click **Install Small Model (~1.1 GB)** or run `.\setup_local_llm.ps1` (`llama-cpp-python` + `Qwen2.5-1.5B-Instruct`). Supports dropping any custom `blendray-sdf*.gguf` into `plugins/ai_worker/models/` (train pairs exported via `BlendRay.exe --export-schematics-dataset base.jsonl` + `python augment_dataset.py --in base.jsonl --out train.jsonl`).
+   - **Instant Composer (Offline, 0 MB, <5 ms)** — parametric prompt-to-SDF composer built into C++ matching all **550+ schematics** (`SCHEMATICS[0..99]` + `plugins/ai_worker/schematics_db.jsonl`) plus 7 built-in fantasy archetypes.
+   - **Small Model (1.5B GGUF, no Ollama required)** — click **Install Small Model (~1.1 GB)** or run `.\setup_local_llm.ps1` (`llama-cpp-python` + `Qwen2.5-1.5B-Instruct`). Automatically prefers any custom `blendray-sdf*.gguf` in `plugins/ai_worker/models/`.
+   - **Custom LoRA Dataset & Fine-Tuning** — export all schematics + UI **Save Group to Dataset** (`plugins/ai_worker/dataset/user_schematics.jsonl`) with `BlendRay.exe --export-schematics-dataset dataset\base_schematics.jsonl`, expand via `python augment_dataset.py --in dataset\base_schematics.jsonl --train-out dataset\train.jsonl --val-out dataset\val.jsonl`, and train using `train_lora.py` (CUDA) or upload `train_blendray_sdf_colab.ipynb` to Google Colab (free T4 GPU) to export `blendray-sdf-1.5b-q4_k_m.gguf`.
    - **Local Ollama** (`--engine ollama`) — text or vision-image prompts via `ollama pull qwen2.5:7b` / `qwen2.5vl:7b`.
 1. **Local: TripoSR** (`--backend triposr`) — fast draft generation with **Taubin volume-preserving mesh smoothing**, small-sprite pre-upscaling, and optional UV texture baking (`xatlas` + `moderngl` when available). Quality presets: `Fast (192)`, `Balanced (256)`, `High (320)`.
 2. **Local: Hunyuan3D-2mini** (`--backend hunyuan3d`) — higher-detail local 3D diffusion (`tencent/Hunyuan3D-2mini`). Install add-on via **Install Hunyuan3D Add-on** in UI or `.\setup_hunyuan.ps1` (~6–8 GB VRAM recommended for GPU; CPU works slowly).

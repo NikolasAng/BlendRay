@@ -1255,12 +1255,19 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       if (ImGui::MenuItem("Redo", "Ctrl+Y", false, !state.redoStack.empty())) state.redo();
       ImGui::Separator();
       if (ImGui::MenuItem("Add Group")) addNewShape(state, SHAPE_GROUP);
-      if (ImGui::BeginMenu("Add Object Schematic (100)")) {
+      char addSchemLbl[64];
+      std::snprintf(addSchemLbl, sizeof(addSchemLbl), "Add Object Schematic (%d)###menu_add_schem", totalSchematicCount());
+      if (ImGui::BeginMenu(addSchemLbl)) {
+        int totSchem = totalSchematicCount();
         for (int c = 0; c < SCHEMATIC_CAT_COUNT; c++) {
           if (ImGui::BeginMenu(SCHEMATIC_CATEGORIES[c])) {
-            for (int i = 0; i < SCHEMATIC_COUNT; i++) {
-              if (SCHEMATICS[i].catIdx == c && ImGui::MenuItem(SCHEMATICS[i].name)) {
-                spawnSchematic(state, i);
+            for (int i = 0; i < totSchem; i++) {
+              if (schematicCatIdx(i) == c) {
+                char itemLbl[96];
+                std::snprintf(itemLbl, sizeof(itemLbl), "%s##schem_menu_%d", schematicName(i), i);
+                if (ImGui::MenuItem(itemLbl)) {
+                  spawnSchematic(state, i);
+                }
               }
             }
             ImGui::EndMenu();
@@ -1470,24 +1477,36 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add 3D Text Shape (with selectable fonts)");
     }
 
-    if (ImGui::CollapsingHeader("Object Schematics (100)")) {
+    int totSchem = totalSchematicCount();
+    char schemHdr[64];
+    std::snprintf(schemHdr, sizeof(schemHdr), "Object Schematics (%d)###obj_schematics", totSchem);
+    if (ImGui::CollapsingHeader(schemHdr)) {
       static int schemCat = 0; // 0 = All, 1..10 = categories
       static char schemSearch[64] = "";
-      static const char* CAT_FILTER[SCHEMATIC_CAT_COUNT + 1] = {
-        "All (100)", "Furniture (10)", "Characters (10)", "Nature (10)", "Architecture (10)",
-        "Vehicles (10)", "Tech (10)", "Kitchen & Food (10)", "Tools & Weapons (10)",
-        "Sci-Fi & Space (10)", "Decor & Sports (10)"
-      };
+      int catCounts[SCHEMATIC_CAT_COUNT] = {};
+      for (int i = 0; i < totSchem; i++) {
+        int c = schematicCatIdx(i);
+        if (c >= 0 && c < SCHEMATIC_CAT_COUNT) catCounts[c]++;
+      }
+      char catLabels[SCHEMATIC_CAT_COUNT + 1][48];
+      const char* catPtrs[SCHEMATIC_CAT_COUNT + 1];
+      std::snprintf(catLabels[0], sizeof(catLabels[0]), "All (%d)", totSchem);
+      catPtrs[0] = catLabels[0];
+      for (int c = 0; c < SCHEMATIC_CAT_COUNT; c++) {
+        std::snprintf(catLabels[c + 1], sizeof(catLabels[c + 1]), "%s (%d)", SCHEMATIC_CATEGORIES[c], catCounts[c]);
+        catPtrs[c + 1] = catLabels[c + 1];
+      }
       ImGui::SetNextItemWidth(-1);
-      ImGui::InputTextWithHint("##schem_flt", "Search 100 objects...", schemSearch, sizeof(schemSearch));
+      ImGui::InputTextWithHint("##schem_flt", "Search objects...", schemSearch, sizeof(schemSearch));
       ImGui::SetNextItemWidth(-1);
-      ImGui::Combo("##schem_cat", &schemCat, CAT_FILTER, SCHEMATIC_CAT_COUNT + 1);
+      ImGui::Combo("##schem_cat", &schemCat, catPtrs, SCHEMATIC_CAT_COUNT + 1);
 
       auto matchesFilter = [&](int idx) -> bool {
-        if (schemCat > 0 && SCHEMATICS[idx].catIdx != (schemCat - 1)) return false;
+        int cIdx = schematicCatIdx(idx);
+        if (schemCat > 0 && cIdx != (schemCat - 1)) return false;
         if (schemSearch[0] == '\0') return true;
-        std::string nm = SCHEMATICS[idx].name;
-        std::string cat = SCHEMATIC_CATEGORIES[SCHEMATICS[idx].catIdx];
+        std::string nm = schematicName(idx);
+        std::string cat = SCHEMATIC_CATEGORIES[cIdx];
         std::string q = schemSearch;
         for (auto& ch : nm) ch = (char)std::tolower((unsigned char)ch);
         for (auto& ch : cat) ch = (char)std::tolower((unsigned char)ch);
@@ -1501,12 +1520,15 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       float bw = (ImGui::GetContentRegionAvail().x - 5.0f) * 0.5f;
       float bh = ImGui::GetFrameHeight();
       int colIdx = 0;
-      for (int i = 0; i < SCHEMATIC_COUNT; i++) {
+      for (int i = 0; i < totSchem; i++) {
         if (!matchesFilter(i)) continue;
-        if (ImGui::Button(SCHEMATICS[i].name, ImVec2(bw, bh))) {
+        const char* sNm = schematicName(i);
+        char btnLbl[96];
+        std::snprintf(btnLbl, sizeof(btnLbl), "%s##schem_b_%d", sNm, i);
+        if (ImGui::Button(btnLbl, ImVec2(bw, bh))) {
           spawnSchematic(state, i);
         }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s (%s)", SCHEMATICS[i].name, SCHEMATIC_CATEGORIES[SCHEMATICS[i].catIdx]);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s (%s)", sNm, SCHEMATIC_CATEGORIES[schematicCatIdx(i)]);
         if ((colIdx % 2) == 0) ImGui::SameLine(0, 5.0f);
         colIdx++;
       }
@@ -1852,6 +1874,22 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
         }
         if (!canGen) ImGui::EndDisabled();
       }
+
+      if (!hasSel) ImGui::BeginDisabled();
+      if (ImGui::Button("Save Group to Dataset##sdf_save_ds", ImVec2(-1, 0))) {
+        std::string dsDir = !senv.scriptDir.empty() ? (senv.scriptDir + "/dataset") : "plugins/ai_worker/dataset";
+        std::string dsFile = dsDir + "/user_schematics.jsonl";
+        std::string savedName, dsErr;
+        if (appendSelectedGroupToDatasetJsonl(state, ui.sdfPrompt, dsFile, savedName, dsErr)) {
+          state.statusMsg = "Saved \"" + savedName + "\" to training dataset (user_schematics.jsonl).";
+        } else {
+          state.statusMsg = dsErr;
+        }
+      }
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("Append selected SHAPE_GROUP + prompt into plugins/ai_worker/dataset/user_schematics.jsonl");
+      }
+      if (!hasSel) ImGui::EndDisabled();
 
       std::string sdfErr = ui.sdfAi.lastError();
       if (!sdfErr.empty()) {
@@ -2564,13 +2602,20 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
         if (ImGui::MenuItem("Import Transparent PNG...")) importPngShape(state, texBank);
         ImGui::EndMenu();
       }
-      if (ImGui::BeginMenu("Add Schematic Here (100)")) {
+      char ctxSchemLbl[64];
+      std::snprintf(ctxSchemLbl, sizeof(ctxSchemLbl), "Add Schematic Here (%d)###ctx_add_schem", totalSchematicCount());
+      if (ImGui::BeginMenu(ctxSchemLbl)) {
+        int totSchem = totalSchematicCount();
         for (int c = 0; c < SCHEMATIC_CAT_COUNT; c++) {
           if (ImGui::BeginMenu(SCHEMATIC_CATEGORIES[c])) {
-            for (int i = 0; i < SCHEMATIC_COUNT; i++) {
-              if (SCHEMATICS[i].catIdx == c && ImGui::MenuItem(SCHEMATICS[i].name)) {
-                Vec3 drop = {ui.ctxDropPos.x, 0.0f, ui.ctxDropPos.z};
-                spawnSchematic(state, i, drop);
+            for (int i = 0; i < totSchem; i++) {
+              if (schematicCatIdx(i) == c) {
+                char itemLbl[96];
+                std::snprintf(itemLbl, sizeof(itemLbl), "%s##schem_ctx_%d", schematicName(i), i);
+                if (ImGui::MenuItem(itemLbl)) {
+                  Vec3 drop = {ui.ctxDropPos.x, 0.0f, ui.ctxDropPos.z};
+                  spawnSchematic(state, i, drop);
+                }
               }
             }
             ImGui::EndMenu();

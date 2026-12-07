@@ -8,6 +8,7 @@
 #include "exporter.h"
 #include "project.h"
 #include "bench.h"
+#include "schematics.h"
 #include "sdf_composer.h"
 #include "ui.h"
 #include "imgui.h"
@@ -34,6 +35,7 @@ static std::string getExeDir() {
 }
 
 int main(int argc, char** argv) {
+  loadExternalSchematicsDb(getExeDir());
   for (int i = 1; i < argc; i++) {
     if (std::strcmp(argv[i], "--bench") == 0) {
       return runBenchCli(argc, argv, getExeDir());

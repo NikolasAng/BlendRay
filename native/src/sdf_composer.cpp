@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
@@ -293,8 +294,9 @@ int matchSchematicIndex(const std::string& prompt) {
 
   int bestIdx = -1;
   int bestScore = 0;
-  for (int i = 0; i < SCHEMATIC_COUNT; i++) {
-    std::string nm = toLower(SCHEMATICS[i].name);
+  int tot = totalSchematicCount();
+  for (int i = 0; i < tot; i++) {
+    std::string nm = toLower(schematicName(i));
     if (lo.find(nm) != std::string::npos) {
       int sc = 100 + (int)nm.size();
       if (sc > bestScore) { bestScore = sc; bestIdx = i; }
@@ -549,7 +551,7 @@ bool composeSdfFromPrompt(const std::string& prompt,
       spawnSchematic(state, idx, {0.0f, 0.0f, 0.0f});
       if (state.ops.size() > prevN && state.ops[prevN].type == SHAPE_GROUP) {
         gid = state.ops[prevN].id;
-        gName = SCHEMATICS[idx].name;
+        gName = schematicName(idx);
       }
     }
   }
@@ -608,6 +610,16 @@ bool exportSchematicsDatasetJsonl(const std::string& outPath, int& outCount, std
     outCount++;
   }
 
+  int total = totalSchematicCount();
+  for (int i = SCHEMATIC_COUNT; i < total; i++) {
+    const ExternalSchematic* ext = getExternalSchematic(i);
+    if (!ext || ext->outputJson.empty()) continue;
+    std::string cat = SCHEMATIC_CATEGORIES[std::clamp(ext->catIdx, 0, SCHEMATIC_CAT_COUNT - 1)];
+    std::string prompt = !ext->prompt.empty() ? ext->prompt : (std::string("Create a ") + ext->name + " (" + cat + ")");
+    ofs << "{\"prompt\":" << jsonEscape(prompt) << ",\"output\":" << ext->outputJson << "}\n";
+    outCount++;
+  }
+
   static const char* FANTASY[7] = {
     "gothic chalice relic", "octopus merchant creature", "alchemist glowing potion flask",
     "arcane crystal staff", "glowing amethyst crystal cluster", "mystic metal lantern", "carved stone totem"
@@ -623,6 +635,24 @@ bool exportSchematicsDatasetJsonl(const std::string& outPath, int& outCount, std
       std::string objJson = serializeGroupForDataset(tmp, gid, gName);
       ofs << "{\"prompt\":" << jsonEscape(prompt) << ",\"output\":" << objJson << "}\n";
       outCount++;
+    }
+  }
+
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  for (const char* up : {"plugins/ai_worker/dataset/user_schematics.jsonl",
+                         "../plugins/ai_worker/dataset/user_schematics.jsonl",
+                         "../../plugins/ai_worker/dataset/user_schematics.jsonl"}) {
+    if (fs::exists(up, ec) && fs::is_regular_file(up, ec)) {
+      std::ifstream ufs(up);
+      std::string uline;
+      while (std::getline(ufs, uline)) {
+        if (!uline.empty() && uline.front() == '{') {
+          ofs << uline << "\n";
+          outCount++;
+        }
+      }
+      break;
     }
   }
   return outCount > 0;

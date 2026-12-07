@@ -714,18 +714,13 @@ bool SdfAiRunner::pollCompletion(std::string& outJsonPath, std::string& outErr, 
   return true;
 }
 
-bool importGeneratedSdfJson(const std::string& jsonPath,
-                            SceneState& state,
-                            bool replaceSelectedGroup,
-                            std::string& outGroupName,
-                            int& outShapeCount,
-                            std::string& errOut) {
-  std::ifstream ifs(jsonPath);
-  if (!ifs) {
-    errOut = "Cannot open generated SDF JSON: " + jsonPath;
-    return false;
-  }
-  std::string txt((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+bool importGeneratedSdfJsonString(const std::string& txt,
+                                  SceneState& state,
+                                  bool replaceSelectedGroup,
+                                  std::string& outGroupName,
+                                  int& outShapeCount,
+                                  std::string& errOut,
+                                  Vec3 origin) {
   SJson root;
   SJsonParser parser{txt.data(), txt.size(), 0};
   if (!parser.parseValue(root) || !root.isObj()) {
@@ -887,7 +882,7 @@ bool importGeneratedSdfJson(const std::string& jsonPath,
 
   if (targetGroupId < 0) {
     Shape grp = state.mk(groupName, SHAPE_GROUP);
-    grp.pos = {0, 0, 0};
+    grp.pos = origin;
     grp.size = {1, 1, 1};
     grp.rot = {0, 0, 0};
     targetGroupId = grp.id;
@@ -908,6 +903,22 @@ bool importGeneratedSdfJson(const std::string& jsonPath,
   outGroupName = groupName;
   outShapeCount = (int)newChildren.size();
   return true;
+}
+
+bool importGeneratedSdfJson(const std::string& jsonPath,
+                            SceneState& state,
+                            bool replaceSelectedGroup,
+                            std::string& outGroupName,
+                            int& outShapeCount,
+                            std::string& errOut,
+                            Vec3 origin) {
+  std::ifstream ifs(jsonPath);
+  if (!ifs) {
+    errOut = "Cannot open generated SDF JSON: " + jsonPath;
+    return false;
+  }
+  std::string txt((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+  return importGeneratedSdfJsonString(txt, state, replaceSelectedGroup, outGroupName, outShapeCount, errOut, origin);
 }
 
 bool exportSelectedGroupToSdfJson(const SceneState& state,
@@ -992,5 +1003,120 @@ bool exportSelectedGroupToSdfJson(const SceneState& state,
     return false;
   }
   ofs << o.str();
+  return true;
+}
+
+bool appendSelectedGroupToDatasetJsonl(const SceneState& state,
+                                       const std::string& promptText,
+                                       const std::string& datasetJsonlPath,
+                                       std::string& outGroupName,
+                                       std::string& errOut) {
+  const Shape* sel = nullptr;
+  for (const auto& s : state.ops) {
+    if (s.id == state.selId) { sel = &s; break; }
+  }
+  if (!sel) {
+    errOut = "Select a shape or group first.";
+    return false;
+  }
+
+  const Shape* root = sel;
+  while (root && root->type != SHAPE_GROUP && root->parentId >= 0) {
+    const Shape* p = nullptr;
+    for (const auto& s : state.ops) if (s.id == root->parentId) { p = &s; break; }
+    root = p;
+  }
+
+  std::string groupName = root ? root->name : "Custom Object";
+  if (groupName.empty()) groupName = "Custom Object";
+  std::vector<const Shape*> items;
+  if (root && root->type == SHAPE_GROUP) {
+    for (const auto& s : state.ops) {
+      if (s.parentId == root->id && s.type != SHAPE_GROUP) items.push_back(&s);
+    }
+  } else {
+    items.push_back(sel);
+  }
+  if (items.empty()) {
+    errOut = "Selected group has no child shapes.";
+    return false;
+  }
+
+  std::string cleanPrompt = promptText;
+  while (!cleanPrompt.empty() && std::isspace((unsigned char)cleanPrompt.back())) cleanPrompt.pop_back();
+  size_t l = 0;
+  while (l < cleanPrompt.size() && std::isspace((unsigned char)cleanPrompt[l])) l++;
+  if (l > 0) cleanPrompt = cleanPrompt.substr(l);
+  if (cleanPrompt.empty()) cleanPrompt = "Create a " + groupName;
+
+  auto fmtV3 = [](Vec3 v) {
+    std::ostringstream s;
+    s << std::fixed << std::setprecision(4) << "[" << v.x << "," << v.y << "," << v.z << "]";
+    return s.str();
+  };
+
+  std::ostringstream o;
+  o << std::fixed << std::setprecision(4);
+  o << "{\"prompt\":" << jsonEscape(cleanPrompt) << ",\"output\":{\"group_name\":" << jsonEscape(groupName) << ",\"shapes\":[";
+  for (size_t i = 0; i < items.size(); i++) {
+    const Shape& s = *items[i];
+    if (i > 0) o << ",";
+    o << "{";
+    o << "\"name\":" << jsonEscape(s.name) << ",";
+    o << "\"type\":" << jsonEscape(shapeTypeToName(s.type)) << ",";
+    if (s.op != CSG_UNION) o << "\"op\":" << jsonEscape(csgOpToName(s.op)) << ",";
+    o << "\"pos\":" << fmtV3(s.pos) << ",";
+    o << "\"size\":" << fmtV3(s.size) << ",";
+    if (s.rot.x != 0.0f || s.rot.y != 0.0f || s.rot.z != 0.0f) o << "\"rot\":" << fmtV3(s.rot) << ",";
+    if (s.rnd > 0.0f) o << "\"rnd\":" << s.rnd << ",";
+    if (s.k > 0.0f) o << "\"k\":" << s.k << ",";
+    o << "\"col\":" << fmtV3(s.col) << ",";
+    o << "\"roughness\":" << s.roughness;
+    if (s.metallic > 0.0f) o << ",\"metallic\":" << s.metallic;
+    if (s.emission > 0.0f) o << ",\"emission\":" << s.emission << ",\"emissiveCol\":" << fmtV3(s.emissiveCol);
+    if (s.transmission > 0.0f) o << ",\"transmission\":" << s.transmission << ",\"ior\":" << s.ior;
+    if (s.sss > 0.0f) o << ",\"sss\":" << s.sss;
+    if (s.clearcoat > 0.0f) o << ",\"clearcoat\":" << s.clearcoat;
+    if (s.mirror[0] || s.mirror[1] || s.mirror[2]) {
+      o << ",\"mirror\":[" << (s.mirror[0] ? "true" : "false") << ","
+        << (s.mirror[1] ? "true" : "false") << "," << (s.mirror[2] ? "true" : "false") << "]";
+    }
+    if (s.shell > 0.0f) o << ",\"shell\":" << s.shell;
+    if (s.hole > 0.0f) o << ",\"hole\":" << s.hole;
+    if (s.chamfer) o << ",\"chamfer\":true";
+    if (s.twist != 0.0f) o << ",\"twist\":" << s.twist;
+    if (s.bend != 0.0f) o << ",\"bend\":" << s.bend;
+    if (s.taper != 0.0f) o << ",\"taper\":" << s.taper;
+    if (s.arrayMode > 0) {
+      o << ",\"arrayMode\":" << s.arrayMode
+        << ",\"arrayCount\":" << s.arrayCount
+        << ",\"arraySpacing\":" << s.arraySpacing;
+    }
+    if (s.trapTopWidth != 0.0f) o << ",\"trapTopWidth\":" << s.trapTopWidth;
+    if (s.procMat > 0) o << ",\"procMat\":" << jsonEscape(procMatToName(s.procMat));
+    if (s.edgeWear > 0.0f) o << ",\"edgeWear\":" << s.edgeWear;
+    if (s.sheen > 0.0f) o << ",\"sheen\":" << s.sheen;
+    if (s.type == SHAPE_CURVE && s.curveCount >= 3) {
+      int n = std::clamp(s.curveCount, 3, 8);
+      o << ",\"curveCount\":" << n << ",\"curve2D\":" << (s.curve2D ? "true" : "false") << ",\"cp\":[";
+      for (int c = 0; c < n; c++) o << (c > 0 ? "," : "") << fmtV3(s.cp[c]);
+      o << "],\"cr\":[";
+      for (int c = 0; c < n; c++) o << (c > 0 ? "," : "") << s.cr[c];
+      o << "]";
+    }
+    o << "}";
+  }
+  o << "]}}\n";
+
+  std::error_code ec;
+  fs::path p(datasetJsonlPath);
+  if (!p.parent_path().empty()) fs::create_directories(p.parent_path(), ec);
+  std::ofstream ofs(datasetJsonlPath, std::ios::app);
+  if (!ofs) {
+    errOut = "Cannot open dataset file for append: " + datasetJsonlPath;
+    return false;
+  }
+  ofs << o.str();
+  outGroupName = groupName;
   return true;
 }

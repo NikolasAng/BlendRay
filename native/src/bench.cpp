@@ -1125,7 +1125,26 @@ int runSdfGenTestCli(const std::string& exeDir) {
     return 1;
   }
 
-  // 4) Test Instant Offline Parametric Composer (0 MB model) + refinement + 100 schematics match + dataset export
+  // 4) Test Instant Offline Parametric Composer + 550+ schematics DB + dataset export
+  int totSchem = totalSchematicCount();
+  if (totSchem < 550) {
+    std::fprintf(stderr, "SDF_GEN_FAIL expected totalSchematicCount() >= 550, got %d\n", totSchem);
+    cleanup();
+    return 1;
+  }
+  {
+    SceneState dbSt;
+    dbSt.ops.clear();
+    spawnSchematic(dbSt, SCHEMATIC_COUNT, {0.0f, 0.0f, 0.0f});
+    auto dbFlat = flattenScene(dbSt.ops);
+    if (dbSt.ops.size() < 5 || dbFlat.size() < 4) {
+      std::fprintf(stderr, "SDF_GEN_FAIL external DB spawnSchematic failed ops=%d flat=%d\n",
+                   (int)dbSt.ops.size(), (int)dbFlat.size());
+      cleanup();
+      return 1;
+    }
+  }
+
   SceneState compSt;
   compSt.ops.clear();
   compSt.selId = -1;
@@ -1167,17 +1186,17 @@ int runSdfGenTestCli(const std::string& exeDir) {
     return 1;
   }
 
-  // Export dataset JSONL (>= 100 schematics + archetypes)
+  // Export dataset JSONL (>= 550 schematics + archetypes)
   fs::path dsPath = tmpDir / "schematics.jsonl";
   int dsCount = 0;
-  if (!exportSchematicsDatasetJsonl(dsPath.string(), dsCount, cErr) || dsCount < 100 || !fs::exists(dsPath)) {
+  if (!exportSchematicsDatasetJsonl(dsPath.string(), dsCount, cErr) || dsCount < 550 || !fs::exists(dsPath)) {
     std::fprintf(stderr, "SDF_GEN_FAIL exportSchematicsDatasetJsonl failed count=%d err=%s\n", dsCount, cErr.c_str());
     cleanup();
     return 1;
   }
 
   cleanup();
-  std::printf("SDF_GEN_PASS group=\"%s\" shapes=%d flat=%d composed_relic=%d dataset=%d\n",
-              gName.c_str(), count, (int)flat.size(), cCount, dsCount);
+  std::printf("SDF_GEN_PASS group=\"%s\" shapes=%d flat=%d composed_relic=%d total_schematics=%d dataset=%d\n",
+              gName.c_str(), count, (int)flat.size(), cCount, totSchem, dsCount);
   return 0;
 }

@@ -75,15 +75,32 @@ private:
   bool m_lastWasSetup = false;
 };
 
-// Parses validated JSON from sdf_generator.py and spawns a native SHAPE_GROUP (or replaces selected group's children).
+// Parses validated JSON string and spawns a native SHAPE_GROUP (or replaces selected group's children).
+bool importGeneratedSdfJsonString(const std::string& jsonText,
+                                  SceneState& state,
+                                  bool replaceSelectedGroup,
+                                  std::string& outGroupName,
+                                  int& outShapeCount,
+                                  std::string& errOut,
+                                  Vec3 origin = {0.0f, 0.0f, 0.0f});
+
+// Parses validated JSON file from sdf_generator.py and spawns a native SHAPE_GROUP (or replaces selected group's children).
 bool importGeneratedSdfJson(const std::string& jsonPath,
                             SceneState& state,
                             bool replaceSelectedGroup,
                             std::string& outGroupName,
                             int& outShapeCount,
-                            std::string& errOut);
+                            std::string& errOut,
+                            Vec3 origin = {0.0f, 0.0f, 0.0f});
 
 // Serializes the currently selected SHAPE_GROUP (and children) or shape to JSON for iterative refinement.
 bool exportSelectedGroupToSdfJson(const SceneState& state,
                                   const std::string& outPath,
                                   std::string& errOut);
+
+// Appends the currently selected SHAPE_GROUP (and children) as a training line to datasetJsonlPath.
+bool appendSelectedGroupToDatasetJsonl(const SceneState& state,
+                                       const std::string& promptText,
+                                       const std::string& datasetJsonlPath,
+                                       std::string& outGroupName,
+                                       std::string& errOut);
