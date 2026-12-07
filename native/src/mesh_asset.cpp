@@ -887,3 +887,97 @@ bool loadImportedMesh(const std::string& path, ImportedMesh& outMesh, std::strin
   normalizeImportedMesh(outMesh, targetExtent);
   return true;
 }
+
+void smoothImportedMesh(ImportedMesh& mesh, int iterations) {
+  size_t vCount = mesh.positions.size() / 3;
+  if (vCount < 3 || mesh.indices.size() < 3 || iterations <= 0) return;
+
+  // Weld duplicate vertices at seams using quantized coordinates so smoothing never tears UV splits.
+  struct QKey {
+    int64_t x, y, z;
+    bool operator<(const QKey& o) const {
+      if (x != o.x) return x < o.x;
+      if (y != o.y) return y < o.y;
+      return z < o.z;
+    }
+  };
+  std::map<QKey, uint32_t> qMap;
+  std::vector<uint32_t> vertToCanon(vCount);
+  std::vector<Vec3> canonPos;
+  canonPos.reserve(vCount);
+
+  for (size_t i = 0; i < vCount; i++) {
+    Vec3 p{mesh.positions[i * 3 + 0], mesh.positions[i * 3 + 1], mesh.positions[i * 3 + 2]};
+    QKey k{
+      (int64_t)std::llround(p.x * 10000.0f),
+      (int64_t)std::llround(p.y * 10000.0f),
+      (int64_t)std::llround(p.z * 10000.0f)
+    };
+    auto it = qMap.find(k);
+    if (it == qMap.end()) {
+      uint32_t cid = (uint32_t)canonPos.size();
+      qMap[k] = cid;
+      canonPos.push_back(p);
+      vertToCanon[i] = cid;
+    } else {
+      vertToCanon[i] = it->second;
+    }
+  }
+
+  size_t cCount = canonPos.size();
+  std::vector<std::vector<uint32_t>> adj(cCount);
+  auto addEdge = [&](uint32_t a, uint32_t b) {
+    if (a == b || a >= cCount || b >= cCount) return;
+    adj[a].push_back(b);
+    adj[b].push_back(a);
+  };
+  for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+    uint32_t i0 = mesh.indices[t + 0], i1 = mesh.indices[t + 1], i2 = mesh.indices[t + 2];
+    if (i0 >= vCount || i1 >= vCount || i2 >= vCount) continue;
+    uint32_t c0 = vertToCanon[i0], c1 = vertToCanon[i1], c2 = vertToCanon[i2];
+    addEdge(c0, c1);
+    addEdge(c1, c2);
+    addEdge(c2, c0);
+  }
+  for (auto& nbrs : adj) {
+    std::sort(nbrs.begin(), nbrs.end());
+    nbrs.erase(std::unique(nbrs.begin(), nbrs.end()), nbrs.end());
+  }
+
+  std::vector<Vec3> nextPos(cCount);
+  auto laplaceStep = [&](float weight) {
+    for (size_t i = 0; i < cCount; i++) {
+      const auto& nbrs = adj[i];
+      if (nbrs.empty()) {
+        nextPos[i] = canonPos[i];
+        continue;
+      }
+      Vec3 avg{0, 0, 0};
+      for (uint32_t nb : nbrs) avg = avg + canonPos[nb];
+      avg = avg * (1.0f / (float)nbrs.size());
+      nextPos[i] = canonPos[i] + (avg - canonPos[i]) * weight;
+    }
+    canonPos.swap(nextPos);
+  };
+
+  for (int it = 0; it < iterations; it++) {
+    laplaceStep(0.50f);
+    laplaceStep(-0.53f);
+  }
+
+  float minX = 1e30f, minY = 1e30f, minZ = 1e30f;
+  float maxX = -1e30f, maxY = -1e30f, maxZ = -1e30f;
+  for (size_t i = 0; i < vCount; i++) {
+    Vec3 p = canonPos[vertToCanon[i]];
+    mesh.positions[i * 3 + 0] = p.x;
+    mesh.positions[i * 3 + 1] = p.y;
+    mesh.positions[i * 3 + 2] = p.z;
+    minX = std::min(minX, p.x); maxX = std::max(maxX, p.x);
+    minY = std::min(minY, p.y); maxY = std::max(maxY, p.y);
+    minZ = std::min(minZ, p.z); maxZ = std::max(maxZ, p.z);
+  }
+  mesh.aabbMin = {minX, minY, minZ};
+  mesh.aabbMax = {maxX, maxY, maxZ};
+  computeSmoothNormalsIfNeeded(mesh, true);
+  mesh.gpuDirty = true;
+}

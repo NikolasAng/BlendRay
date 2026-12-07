@@ -454,13 +454,16 @@ bool AiWorkerRunner::startGeneration(const std::string& imagePath,
     return false;
   }
 
+  char smBuf[32];
+  std::snprintf(smBuf, sizeof(smBuf), "%.2f", std::clamp(opts.smoothStrength, 0.0f, 1.0f));
   std::string cmd = quoteArg(m_env.pythonExePath) + " " + quoteArg(m_env.workerPyPath) +
                     " --backend " + opts.backend +
                     " --image " + quoteArg(imagePath) +
                     " --out " + quoteArg(outGlbPath) +
                     " --device " + (opts.useCuda ? "cuda" : "cpu") +
                     " --mc-resolution " + std::to_string(opts.mcResolution) +
-                    " --smooth-iters " + std::to_string(opts.smoothIters);
+                    " --smooth-iters " + std::to_string(opts.smoothIters) +
+                    " --smooth " + smBuf;
   if (!opts.removeBg) cmd += " --no-remove-bg";
   if (opts.bakeTexture) {
     cmd += " --bake-texture --tex-resolution " + std::to_string(opts.texResolution);

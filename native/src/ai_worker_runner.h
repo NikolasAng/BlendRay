@@ -30,6 +30,7 @@ struct AiGenOptions {
   bool removeBg = true;
   int mcResolution = 256;
   int smoothIters = 10;
+  float smoothStrength = 0.65f;
   bool bakeTexture = false;
   int texResolution = 1024;
   std::string apiKey;

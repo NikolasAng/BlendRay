@@ -160,31 +160,49 @@ def _load_tsr_model(repo_id: str, config_name: str, weight_name: str, tsr_cls):
     return model
 
 
-def _upscale_small_sprite(img, min_edge: int = 512):
-    from PIL import Image
+def _upscale_small_sprite(img, smooth_aa: bool = False, min_edge: int = 512):
+    from PIL import Image, ImageFilter
     import numpy as np
 
     w, h = img.size
-    if max(w, h) >= 384 or max(w, h) <= 0:
-        return img
-    scale = float(min_edge) / float(max(w, h))
-    nw, nh = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
-    if img.mode == "RGBA":
-        arr = np.array(img).astype(np.float32) / 255.0
-        a = arr[:, :, 3:4]
-        premult = np.concatenate([arr[:, :, :3] * a, a], axis=-1)
-        up = Image.fromarray((premult * 255.0).clip(0, 255).astype(np.uint8), mode="RGBA").resize(
-            (nw, nh), Image.Resampling.LANCZOS
-        )
-        uarr = np.array(up).astype(np.float32) / 255.0
-        ua = np.maximum(uarr[:, :, 3:4], 1e-4)
-        rgb = np.where(uarr[:, :, 3:4] > 0.01, np.clip(uarr[:, :, :3] / ua, 0.0, 1.0), 0.0)
-        rgba = np.concatenate([rgb, uarr[:, :, 3:4]], axis=-1)
-        return Image.fromarray((rgba * 255.0).clip(0, 255).astype(np.uint8), mode="RGBA")
-    return img.resize((nw, nh), Image.Resampling.LANCZOS)
+    upscaled = False
+    if 0 < max(w, h) < 384:
+        upscaled = True
+        scale = float(min_edge) / float(max(w, h))
+        nw, nh = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+        if img.mode == "RGBA":
+            arr = np.array(img).astype(np.float32) / 255.0
+            a = arr[:, :, 3:4]
+            premult = np.concatenate([arr[:, :, :3] * a, a], axis=-1)
+            up = Image.fromarray((premult * 255.0).clip(0, 255).astype(np.uint8), mode="RGBA").resize(
+                (nw, nh), Image.Resampling.LANCZOS
+            )
+            uarr = np.array(up).astype(np.float32) / 255.0
+            ua = np.maximum(uarr[:, :, 3:4], 1e-4)
+            rgb = np.where(uarr[:, :, 3:4] > 0.01, np.clip(uarr[:, :, :3] / ua, 0.0, 1.0), 0.0)
+            rgba = np.concatenate([rgb, uarr[:, :, 3:4]], axis=-1)
+            img = Image.fromarray((rgba * 255.0).clip(0, 255).astype(np.uint8), mode="RGBA")
+        else:
+            img = img.resize((nw, nh), Image.Resampling.LANCZOS)
+
+    if smooth_aa and upscaled:
+        if img.mode == "RGBA":
+            arr = np.array(img).astype(np.float32) / 255.0
+            rgb = Image.fromarray((arr[:, :, :3] * 255.0).clip(0, 255).astype(np.uint8), mode="RGB").filter(
+                ImageFilter.GaussianBlur(radius=0.8)
+            )
+            alpha = Image.fromarray((arr[:, :, 3] * 255.0).clip(0, 255).astype(np.uint8), mode="L").filter(
+                ImageFilter.GaussianBlur(radius=0.6)
+            )
+            r_arr = np.array(rgb)
+            a_arr = np.array(alpha)[:, :, None]
+            img = Image.fromarray(np.concatenate([r_arr, a_arr], axis=-1), mode="RGBA")
+        else:
+            img = img.filter(ImageFilter.GaussianBlur(radius=0.8))
+    return img
 
 
-def _preprocess_image(image_path: str, remove_bg: bool):
+def _preprocess_image(image_path: str, remove_bg: bool, smooth_aa: bool = False):
     import numpy as np
     from PIL import Image
 
@@ -200,7 +218,7 @@ def _preprocess_image(image_path: str, remove_bg: bool):
             has_alpha = (img.mode == "RGBA" and img.getextrema()[3][0] < 255)
             if has_alpha:
                 from tsr.utils import resize_foreground
-                img = _upscale_small_sprite(img)
+                img = _upscale_small_sprite(img, smooth_aa=smooth_aa)
                 img = resize_foreground(img, 0.85)
             else:
                 try:
@@ -208,16 +226,16 @@ def _preprocess_image(image_path: str, remove_bg: bool):
                     from tsr.utils import remove_background, resize_foreground
                     rembg_sess = rembg.new_session()
                     img = remove_background(img, rembg_sess)
-                    img = _upscale_small_sprite(img)
+                    img = _upscale_small_sprite(img, smooth_aa=smooth_aa)
                     img = resize_foreground(img, 0.85)
                 except ImportError:
                     sys.stdout.write("INFO: rembg/tsr.utils not installed; using raw image.\n")
                     sys.stdout.flush()
-                    img = _upscale_small_sprite(img)
+                    img = _upscale_small_sprite(img, smooth_aa=smooth_aa)
                     if img.mode != "RGB":
                         img = img.convert("RGB")
         else:
-            img = _upscale_small_sprite(img)
+            img = _upscale_small_sprite(img, smooth_aa=smooth_aa)
 
         if img.mode == "RGBA":
             arr = np.array(img).astype(np.float32) / 255.0
@@ -240,15 +258,37 @@ def _to_front_y_up(mesh):
     return mesh
 
 
+def _smooth_vertex_colors(mesh, colors_float, passes: int = 3, alpha: float = 0.35):
+    import numpy as np
+    from scipy.sparse import coo_matrix
+
+    n = len(colors_float)
+    if n == 0 or len(mesh.edges_unique) == 0 or passes <= 0:
+        return colors_float
+    edges = np.asarray(mesh.edges_unique, dtype=np.int64)
+    rows = np.concatenate([edges[:, 0], edges[:, 1]])
+    cols = np.concatenate([edges[:, 1], edges[:, 0]])
+    data = np.ones(len(rows), dtype=np.float32)
+    adj = coo_matrix((data, (rows, cols)), shape=(n, n)).tocsr()
+    deg = np.maximum(np.asarray(adj.sum(axis=1)).ravel(), 1.0).astype(np.float32)
+    c = colors_float.astype(np.float32).copy()
+    for _ in range(passes):
+        nbr_avg = (adj @ c) / deg[:, None]
+        c = c * (1.0 - alpha) + nbr_avg * alpha
+    return np.clip(c, 0.0, 1.0)
+
+
 def _run_triposr(args) -> None:
     import numpy as np
     import torch
     import trimesh
     from PIL import Image
+    from scipy.ndimage import gaussian_filter
 
     _ensure_torchmcubes()
     try:
         from tsr.system import TSR
+        from tsr.utils import scale_tensor
     except ImportError as exc:
         fail(3, f"TripoSR package ('tsr') not installed ({exc}). Run 'Install AI Worker (One-Time)' or plugins/ai_worker/setup_venv.ps1.")
 
@@ -258,7 +298,12 @@ def _run_triposr(args) -> None:
         sys.stdout.flush()
         device = "cpu"
 
-    img = _preprocess_image(args.image, not args.no_remove_bg)
+    smooth = max(0.0, min(1.0, float(args.smooth)))
+    if args.smooth_iters == 0:
+        smooth = 0.0
+    res = max(64, min(384, int(args.mc_resolution)))
+
+    img = _preprocess_image(args.image, not args.no_remove_bg, smooth_aa=(smooth >= 0.4))
 
     sys.stdout.write("STAGE:loading_model\n")
     sys.stdout.flush()
@@ -277,10 +322,30 @@ def _run_triposr(args) -> None:
     try:
         with torch.no_grad():
             scene_codes = model([img], device=device)
-            meshes = model.extract_mesh(
-                scene_codes,
-                has_vertex_color=False,
-                resolution=max(64, min(384, args.mc_resolution)),
+            scene_code = scene_codes[0]
+            model.set_marching_cubes_resolution(res)
+            grid_pts = scale_tensor(
+                model.isosurface_helper.grid_vertices.to(device),
+                model.isosurface_helper.points_range,
+                (-model.renderer.cfg.radius, model.renderer.cfg.radius),
+            )
+            density = model.renderer.query_triplane(model.decoder, grid_pts, scene_code)["density_act"]
+            if smooth > 0.0:
+                sigma = (0.7 + 2.1 * smooth) * (float(res) / 256.0)
+                d_np = density.detach().cpu().numpy().reshape(res, res, res).astype(np.float32)
+                d_smooth = gaussian_filter(d_np, sigma=sigma, mode="nearest")
+                density = torch.from_numpy(d_smooth.reshape(-1)).to(device=device, dtype=density.dtype)
+
+            v_pos, t_pos_idx = model.isosurface_helper(-(density - 25.0))
+            v_pos = scale_tensor(
+                v_pos,
+                model.isosurface_helper.points_range,
+                (-model.renderer.cfg.radius, model.renderer.cfg.radius),
+            )
+            mesh = trimesh.Trimesh(
+                vertices=v_pos.cpu().numpy(),
+                faces=t_pos_idx.cpu().numpy(),
+                process=True,
             )
     except Exception as exc:
         msg = str(exc).lower()
@@ -288,15 +353,28 @@ def _run_triposr(args) -> None:
             fail(5, "CUDA out of memory (~6 GB VRAM recommended). Retry with CPU mode or close other GPU apps.")
         fail(1, f"TripoSR inference failed: {exc}")
 
-    if not meshes:
+    if len(mesh.vertices) == 0 or len(mesh.faces) == 0:
         fail(1, "TripoSR returned an empty mesh list.")
 
-    mesh = meshes[0]
-    if args.smooth_iters > 0:
+    if smooth > 0.0:
         sys.stdout.write("STAGE:smoothing\n")
         sys.stdout.flush()
         try:
-            trimesh.smoothing.filter_taubin(mesh, lamb=0.5, nu=-0.53, iterations=args.smooth_iters)
+            parts = mesh.split(only_watertight=False)
+            if len(parts) > 1:
+                max_faces = max(len(p.faces) for p in parts)
+                min_keep = max(4, int(max_faces * 0.015))
+                kept = [p for p in parts if len(p.faces) >= min_keep]
+                if kept:
+                    mesh = kept[0] if len(kept) == 1 else trimesh.util.concatenate(kept)
+                    mesh.process(validate=True)
+        except Exception as exc:
+            sys.stdout.write(f"INFO: Island cleanup skipped ({exc}).\n")
+            sys.stdout.flush()
+
+        taubin_iters = max(10, int(round((16.0 + 44.0 * smooth) * (float(res) / 256.0))))
+        try:
+            trimesh.smoothing.filter_taubin(mesh, lamb=0.5, nu=-0.53, iterations=taubin_iters)
         except Exception as exc:
             sys.stdout.write(f"INFO: Taubin smoothing skipped ({exc}).\n")
             sys.stdout.flush()
@@ -308,7 +386,7 @@ def _run_triposr(args) -> None:
             sys.stdout.flush()
             try:
                 from tsr.bake_texture import bake_texture
-                bake_out = bake_texture(mesh, model, scene_codes[0], max(256, min(2048, args.tex_resolution)))
+                bake_out = bake_texture(mesh, model, scene_code, max(256, min(2048, args.tex_resolution)))
                 tex_img = Image.fromarray((bake_out["colors"] * 255.0).clip(0, 255).astype(np.uint8)).transpose(
                     Image.FLIP_TOP_BOTTOM
                 )
@@ -336,7 +414,9 @@ def _run_triposr(args) -> None:
         try:
             with torch.no_grad():
                 v_t = torch.from_numpy(np.asarray(mesh.vertices, dtype=np.float32)).to(device)
-                cols = model.renderer.query_triplane(model.decoder, v_t, scene_codes[0])["color"].cpu().numpy()
+                cols = model.renderer.query_triplane(model.decoder, v_t, scene_code)["color"].cpu().numpy()
+                if smooth >= 0.4:
+                    cols = _smooth_vertex_colors(mesh, cols, passes=3, alpha=0.35)
                 rgba = np.concatenate(
                     [(cols * 255.0).clip(0, 255).astype(np.uint8), np.full((len(cols), 1), 255, dtype=np.uint8)],
                     axis=1,
@@ -349,6 +429,7 @@ def _run_triposr(args) -> None:
     sys.stdout.flush()
     try:
         mesh = _to_front_y_up(mesh)
+        _ = mesh.vertex_normals
         mesh.export(args.out)
     except Exception as exc:
         fail(1, f"Failed to export GLB '{args.out}': {exc}\n{traceback.format_exc()}")
@@ -606,6 +687,7 @@ def main() -> None:
     parser.add_argument("--no-remove-bg", action="store_true", help="Skip rembg foreground extraction")
     parser.add_argument("--mc-resolution", type=int, default=256, help="Marching cubes resolution (default: 256)")
     parser.add_argument("--smooth-iters", type=int, default=10, help="Taubin smoothing iterations for TripoSR (0 disables)")
+    parser.add_argument("--smooth", type=float, default=0.65, help="Surface smoothness strength 0.0..1.0 (default: 0.65)")
     parser.add_argument("--bake-texture", action="store_true", help="Bake UV texture atlas for TripoSR (requires xatlas+moderngl)")
     parser.add_argument("--tex-resolution", type=int, default=1024, help="Baked texture resolution (default: 1024)")
     args = parser.parse_args()

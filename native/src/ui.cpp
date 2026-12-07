@@ -1760,7 +1760,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
         if (!isHunyuan) {
           const char* qualItems[] = { "Fast (192)", "Balanced (256)", "High (320)" };
           ImGui::Combo("Quality##ai_q", &ui.aiQualityIdx, qualItems, 3);
-          ImGui::Checkbox("Smooth Surface##ai_smooth", &ui.aiSmooth);
+          ImGui::SliderFloat("Smoothness##ai_sm", &ui.aiSmoothStrength, 0.0f, 1.0f, "%.2f");
           if (env.bakeReady) {
             ImGui::Checkbox("Bake UV Texture##ai_bake", &ui.aiBakeTex);
           } else {
@@ -1797,7 +1797,8 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
           opts.useCuda = (ui.aiDeviceIdx == 0);
           opts.removeBg = ui.aiRemoveBg;
           opts.mcResolution = resTable[std::clamp(ui.aiQualityIdx, 0, 2)];
-          opts.smoothIters = ui.aiSmooth ? 10 : 0;
+          opts.smoothStrength = ui.aiSmoothStrength;
+          opts.smoothIters = (ui.aiSmoothStrength > 0.01f) ? 10 : 0;
           opts.bakeTexture = ui.aiBakeTex;
           opts.texResolution = 1024;
           opts.apiKey = ui.aiApiKey;
@@ -1875,6 +1876,11 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
         m->pos = {0.0f, -1.0f, 0.0f};
         m->rot = {0.0f, 0.0f, 0.0f};
         m->scale = {1.0f, 1.0f, 1.0f};
+        chg = true;
+      }
+      if (ImGui::Button("Smooth Mesh##mesh_smooth", ImVec2(-1, 0))) {
+        smoothImportedMesh(*m, 12);
+        state.statusMsg = "Smoothed mesh surface.";
         chg = true;
       }
       chg |= ImGui::Checkbox("Visible##mesh_vis", &m->vis);

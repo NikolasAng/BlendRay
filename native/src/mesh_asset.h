@@ -9,3 +9,6 @@ bool loadImportedMesh(const std::string& path, ImportedMesh& outMesh, std::strin
 
 // Centers horizontally on (0, y_min=0, 0) and uniformly scales largest extent to targetExtent.
 void normalizeImportedMesh(ImportedMesh& mesh, float targetExtent = 2.0f);
+
+// Applies seam-safe Taubin volume-preserving smoothing and recomputes smooth vertex normals.
+void smoothImportedMesh(ImportedMesh& mesh, int iterations = 12);
