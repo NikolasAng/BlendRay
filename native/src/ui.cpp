@@ -246,7 +246,7 @@ static void importSvgShape(SceneState& state, TextureBank& texBank) {
 
 static void importMeshSdfShape(SceneState& state, TextureBank& texBank, Shape* existing = nullptr) {
   int slot = existing ? existing->meshSdfSlot : texBank.findFreeMeshSdfSlot(state.ops);
-  std::string path = openLoadDialog("3D Mesh (*.obj;*.glb;*.stl)\0*.obj;*.glb;*.stl\0All Files (*.*)\0*.*\0");
+  std::string path = openLoadDialog("3D Mesh (*.blend;*.obj;*.glb;*.gltf)\0*.blend;*.obj;*.glb;*.gltf\0All Files (*.*)\0*.*\0");
   if (path.empty()) return;
   std::string err;
   if (!texBank.bakeMeshSdf(path, slot, err)) { state.statusMsg = err; return; }
@@ -1514,8 +1514,8 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       }
       ImGui::Separator();
       if (ImGui::MenuItem("Add 3D Text Shape")) addTextShape(state, texBank);
-      if (ImGui::MenuItem("Import Mesh (.glb, .obj)...")) {
-        std::string p = openLoadDialog("3D Mesh (*.glb;*.obj;*.gltf)\0*.glb;*.obj;*.gltf\0All Files (*.*)\0*.*\0");
+      if (ImGui::MenuItem("Import Mesh (.blend, .glb, .obj)...")) {
+        std::string p = openLoadDialog("3D Mesh (*.blend;*.glb;*.obj;*.gltf)\0*.blend;*.glb;*.obj;*.gltf\0All Files (*.*)\0*.*\0");
         if (!p.empty()) importExternalMeshAction(state, renderer, p);
       }
       if (ImGui::MenuItem("Import Transparent PNG (Extrude 3D)...")) importPngShape(state, texBank);
@@ -1847,7 +1847,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
     ImGui::SameLine(0, 3);
     if (ImGui::SmallButton("SVG##p_svg")) importSvgShape(state, texBank);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Import .svg Vector File -> 3D Extruded SVG SDF");
-    if (ImGui::SmallButton("Mesh SDF (.obj/.glb/.stl)##p_msdf")) importMeshSdfShape(state, texBank);
+    if (ImGui::SmallButton("Mesh SDF (.blend/.obj/.glb)##p_msdf")) importMeshSdfShape(state, texBank);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Bake any 3D Mesh into a Volumetric 64^3 SDF (boolean & smooth-blend!)");
 
     if (ImGui::BeginPopup("##glyph_picker")) {
@@ -2072,7 +2072,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       }
       if (o->type == SHAPE_MESH_SDF) {
         ImGui::TextColored(ImVec4(0.88f, 0.66f, 0.46f, 1.0f), "Volumetric Mesh SDF (64^3, Slot %d)", o->meshSdfSlot);
-        if (ImGui::Button("Re-bake Mesh (.obj/.glb/.stl)...", ImVec2(-1, 0))) {
+        if (ImGui::Button("Re-bake Mesh (.blend/.obj/.glb)...", ImVec2(-1, 0))) {
           importMeshSdfShape(state, texBank, o);
           chg = true;
         }

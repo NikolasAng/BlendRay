@@ -866,6 +866,510 @@ void normalizeImportedMesh(ImportedMesh& mesh, float targetExtent) {
   mesh.gpuDirty = true;
 }
 
+// ============================================================================
+// Native C++ Blender (.blend) Loader — Supports Blender 2.8, 3.x, 4.x & 5.0+
+// Zero external Blender installation required! Parses SDNA dynamically, reads
+// Mesh geometry (AttributeStorage / CustomData / MVert), applies Object world
+// transforms (Z-up -> Y-up), and extracts packed PNG/JPG textures.
+// ============================================================================
+static bool loadBlendFile(const std::string& path, ImportedMesh& outMesh, std::string& errOut) {
+  std::ifstream ifs(path, std::ios::binary | std::ios::ate);
+  if (!ifs) { errOut = "Could not open .blend file: " + path; return false; }
+  std::streamsize fsz = ifs.tellg();
+  if (fsz < 64) { errOut = "File too small to be a valid .blend file."; return false; }
+  ifs.seekg(0, std::ios::beg);
+  std::vector<uint8_t> data((size_t)fsz);
+  if (!ifs.read((char*)data.data(), fsz)) { errOut = "Failed reading .blend file."; return false; }
+
+  if ((data[0] == 0x1F && data[1] == 0x8B) ||
+      (data[0] == 0x28 && data[1] == 0xB5 && data[2] == 0x2F && data[3] == 0xFD)) {
+    errOut = "Compressed .blend (gzip/zstd) detected. Please re-save uncompressed in Blender (Save As -> uncheck Compress) or export .glb.";
+    return false;
+  }
+  if (std::memcmp(data.data(), "BLENDER", 7) != 0) {
+    errOut = "Invalid .blend magic header.";
+    return false;
+  }
+
+  bool largeBHead = false;
+  int ptrSize = 8;
+  size_t off = 12;
+  if (std::isdigit((unsigned char)data[7]) && std::isdigit((unsigned char)data[8])) {
+    int hdrLen = (data[7] - '0') * 10 + (data[8] - '0');
+    if (hdrLen >= 16 && hdrLen <= 32) {
+      off = (size_t)hdrLen;
+      ptrSize = (data[9] == '-') ? 8 : 4;
+      largeBHead = true;
+    }
+  } else {
+    ptrSize = (data[7] == '-') ? 8 : 4;
+    off = 12;
+  }
+
+  auto rdU16 = [&](const uint8_t* p) -> uint16_t { uint16_t v; std::memcpy(&v, p, 2); return v; };
+  auto rdI32 = [&](const uint8_t* p) -> int32_t  { int32_t v;  std::memcpy(&v, p, 4); return v; };
+  auto rdU32 = [&](const uint8_t* p) -> uint32_t { uint32_t v; std::memcpy(&v, p, 4); return v; };
+  auto rdU64 = [&](const uint8_t* p) -> uint64_t { uint64_t v; std::memcpy(&v, p, 8); return v; };
+  auto rdPtr = [&](const uint8_t* p) -> uint64_t { return (ptrSize == 8) ? rdU64(p) : (uint64_t)rdU32(p); };
+
+  struct BlendBlock {
+    char code[5] = {};
+    int32_t sdna = 0;
+    uint64_t oldAddr = 0;
+    uint64_t len = 0;
+    uint64_t nr = 0;
+    size_t dataOff = 0;
+  };
+
+  std::unordered_map<uint64_t, size_t> addrToIdx;
+  std::vector<BlendBlock> blocks;
+  size_t dnaBlockIdx = SIZE_MAX;
+
+  size_t bheadSize = largeBHead ? 32 : (ptrSize == 8 ? 24 : 20);
+  while (off + bheadSize <= data.size()) {
+    BlendBlock b;
+    std::memcpy(b.code, data.data() + off, 4);
+    b.code[4] = '\0';
+    if (largeBHead) {
+      b.sdna    = rdI32(data.data() + off + 4);
+      b.oldAddr = rdU64(data.data() + off + 8);
+      b.len     = rdU64(data.data() + off + 16);
+      b.nr      = rdU64(data.data() + off + 24);
+    } else if (ptrSize == 8) {
+      b.len     = rdU32(data.data() + off + 4);
+      b.oldAddr = rdU64(data.data() + off + 8);
+      b.sdna    = rdI32(data.data() + off + 16);
+      b.nr      = rdU32(data.data() + off + 20);
+    } else {
+      b.len     = rdU32(data.data() + off + 4);
+      b.oldAddr = rdU32(data.data() + off + 8);
+      b.sdna    = rdI32(data.data() + off + 12);
+      b.nr      = rdU32(data.data() + off + 16);
+    }
+    b.dataOff = off + bheadSize;
+    if (b.dataOff + b.len > data.size()) break;
+    size_t idx = blocks.size();
+    blocks.push_back(b);
+    if (b.oldAddr != 0) addrToIdx[b.oldAddr] = idx;
+    if (std::memcmp(b.code, "DNA1", 4) == 0) dnaBlockIdx = idx;
+    if (std::memcmp(b.code, "ENDB", 4) == 0) break;
+    off = b.dataOff + (size_t)b.len;
+  }
+
+  if (dnaBlockIdx == SIZE_MAX) {
+    errOut = "Missing DNA1 schema block in .blend file.";
+    return false;
+  }
+
+  struct DnaField { std::string typeName; std::string rawName; std::string cleanName; int offset; int size; bool isPtr; };
+  struct DnaStruct { std::string name; int totalSize = 0; std::vector<DnaField> fields; };
+  std::vector<DnaStruct> dnaStructs;
+  std::unordered_map<std::string, size_t> structByName;
+  {
+    const uint8_t* dna = data.data() + blocks[dnaBlockIdx].dataOff;
+    size_t dnaLen = (size_t)blocks[dnaBlockIdx].len;
+    size_t p = 8;
+    if (dnaLen < 24 || std::memcmp(dna, "SDNANAME", 8) != 0) {
+      errOut = "Corrupt DNA1 block in .blend file.";
+      return false;
+    }
+    uint32_t nn = rdU32(dna + p); p += 4;
+    std::vector<std::string> names(nn);
+    for (uint32_t i = 0; i < nn && p < dnaLen; i++) {
+      const char* s = (const char*)(dna + p);
+      names[i] = s;
+      p += names[i].size() + 1;
+    }
+    p = (p + 3) & ~size_t(3);
+    if (p + 8 > dnaLen || std::memcmp(dna + p, "TYPE", 4) != 0) { errOut = "Corrupt DNA1 TYPE."; return false; }
+    p += 4;
+    uint32_t nt = rdU32(dna + p); p += 4;
+    std::vector<std::string> types(nt);
+    for (uint32_t i = 0; i < nt && p < dnaLen; i++) {
+      const char* s = (const char*)(dna + p);
+      types[i] = s;
+      p += types[i].size() + 1;
+    }
+    p = (p + 3) & ~size_t(3);
+    if (p + 4 + 2 * nt > dnaLen || std::memcmp(dna + p, "TLEN", 4) != 0) { errOut = "Corrupt DNA1 TLEN."; return false; }
+    p += 4;
+    std::vector<uint16_t> tlens(nt);
+    for (uint32_t i = 0; i < nt; i++) { tlens[i] = rdU16(dna + p); p += 2; }
+    p = (p + 3) & ~size_t(3);
+    if (p + 8 > dnaLen || std::memcmp(dna + p, "STRC", 4) != 0) { errOut = "Corrupt DNA1 STRC."; return false; }
+    p += 4;
+    uint32_t ns = rdU32(dna + p); p += 4;
+    dnaStructs.resize(ns);
+    for (uint32_t i = 0; i < ns && p + 4 <= dnaLen; i++) {
+      uint16_t ti = rdU16(dna + p); uint16_t nf = rdU16(dna + p + 2); p += 4;
+      DnaStruct& st = dnaStructs[i];
+      st.name = (ti < nt) ? types[ti] : "";
+      int foff = 0;
+      for (uint16_t fi = 0; fi < nf && p + 4 <= dnaLen; fi++) {
+        uint16_t ft = rdU16(dna + p); uint16_t fn = rdU16(dna + p + 2); p += 4;
+        std::string rname = (fn < nn) ? names[fn] : "";
+        std::string tname = (ft < nt) ? types[ft] : "";
+        bool isPtr = (!rname.empty() && rname[0] == '*') || (rname.find("(*") != std::string::npos);
+        int cnt = 1;
+        for (size_t bp = rname.find('['); bp != std::string::npos; bp = rname.find('[', bp + 1)) {
+          size_t be = rname.find(']', bp + 1);
+          if (be != std::string::npos) {
+            int dim = std::atoi(rname.substr(bp + 1, be - bp - 1).c_str());
+            if (dim > 0) cnt *= dim;
+          }
+        }
+        int baseSz = isPtr ? ptrSize : ((ft < nt) ? (int)tlens[ft] : 0);
+        int fsz = baseSz * cnt;
+        std::string cname = rname;
+        while (!cname.empty() && cname[0] == '*') cname.erase(cname.begin());
+        size_t br = cname.find('[');
+        if (br != std::string::npos) cname = cname.substr(0, br);
+        st.fields.push_back({tname, rname, cname, foff, fsz, isPtr});
+        foff += fsz;
+      }
+      st.totalSize = foff;
+      if (!st.name.empty()) structByName[st.name] = i;
+    }
+  }
+
+  auto findField = [&](const std::string& stName, const std::string& fieldName) -> const DnaField* {
+    auto it = structByName.find(stName);
+    if (it == structByName.end()) return nullptr;
+    for (const auto& f : dnaStructs[it->second].fields) {
+      if (f.cleanName == fieldName) return &f;
+    }
+    return nullptr;
+  };
+  auto getBlock = [&](uint64_t addr) -> const BlendBlock* {
+    if (addr == 0) return nullptr;
+    auto it = addrToIdx.find(addr);
+    return (it != addrToIdx.end()) ? &blocks[it->second] : nullptr;
+  };
+  auto readCString = [&](uint64_t addr) -> std::string {
+    const BlendBlock* b = getBlock(addr);
+    if (!b || b->len == 0) return "";
+    const char* s = (const char*)(data.data() + b->dataOff);
+    size_t n = 0;
+    while (n < (size_t)b->len && s[n] != '\0') n++;
+    return std::string(s, n);
+  };
+
+  struct MeshInstance { uint64_t meshAddr; float mat[16]; bool hasMat; };
+  std::vector<MeshInstance> meshInsts;
+  const DnaField* obTypeF = findField("Object", "type");
+  const DnaField* obDataF = findField("Object", "data");
+  const DnaField* obMatF  = findField("Object", "object_to_world");
+  if (!obMatF) obMatF = findField("Object", "obmat");
+
+  for (const auto& b : blocks) {
+    if (std::memcmp(b.code, "OB", 2) != 0) continue;
+    const uint8_t* buf = data.data() + b.dataOff;
+    if (obTypeF && obTypeF->offset + 2 <= (int)b.len) {
+      int16_t otype = (int16_t)rdU16(buf + obTypeF->offset);
+      if (otype != 1) continue;
+    }
+    if (!obDataF || obDataF->offset + ptrSize > (int)b.len) continue;
+    uint64_t mAddr = rdPtr(buf + obDataF->offset);
+    if (!mAddr) continue;
+    MeshInstance mi{};
+    mi.meshAddr = mAddr;
+    mi.hasMat = false;
+    if (obMatF && obMatF->offset + 64 <= (int)b.len) {
+      std::memcpy(mi.mat, buf + obMatF->offset, 64);
+      float sum = 0.0f;
+      for (int k = 0; k < 16; k++) sum += std::abs(mi.mat[k]);
+      mi.hasMat = (sum > 1e-4f);
+    }
+    meshInsts.push_back(mi);
+  }
+  if (meshInsts.empty()) {
+    for (const auto& b : blocks) {
+      if (std::memcmp(b.code, "ME", 2) == 0 && b.oldAddr != 0) {
+        MeshInstance mi{};
+        mi.meshAddr = b.oldAddr;
+        mi.hasMat = false;
+        meshInsts.push_back(mi);
+      }
+    }
+  }
+
+  outMesh = ImportedMesh{};
+  outMesh.name = fs::path(path).stem().string();
+  outMesh.sourcePath = path;
+
+  const DnaField* fTotVert   = findField("Mesh", "totvert");
+  const DnaField* fTotPoly   = findField("Mesh", "totpoly");
+  const DnaField* fTotLoop   = findField("Mesh", "totloop");
+  const DnaField* fPolyOff   = findField("Mesh", "poly_offset_indices");
+  const DnaField* fAttrStor  = findField("Mesh", "attribute_storage");
+  const DnaField* fVdata     = findField("Mesh", "vdata");
+  const DnaField* fLdata     = findField("Mesh", "ldata");
+  const DnaField* fMVert     = findField("Mesh", "mvert");
+  const DnaField* fMLoop     = findField("Mesh", "mloop");
+  const DnaField* fMPoly     = findField("Mesh", "mpoly");
+
+  auto findCustomDataLayer = [&](const uint8_t* meshBuf, size_t meshLen, const DnaField* cdField,
+                                 const char* wantName, int wantType) -> const BlendBlock* {
+    if (!cdField || cdField->offset + 16 > (int)meshLen) return nullptr;
+    const DnaField* cdTot = findField("CustomData", "totlayer");
+    const DnaField* cdLay = findField("CustomData", "layers");
+    if (!cdTot || !cdLay) return nullptr;
+    int32_t totL = rdI32(meshBuf + cdField->offset + cdTot->offset);
+    uint64_t layPtr = rdPtr(meshBuf + cdField->offset + cdLay->offset);
+    const BlendBlock* lb = getBlock(layPtr);
+    if (!lb || totL <= 0) return nullptr;
+    auto it = structByName.find("CustomDataLayer");
+    if (it == structByName.end()) return nullptr;
+    int laySz = dnaStructs[it->second].totalSize;
+    const DnaField* lType = findField("CustomDataLayer", "type");
+    const DnaField* lName = findField("CustomDataLayer", "name");
+    const DnaField* lData = findField("CustomDataLayer", "data");
+    if (!lType || !lName || !lData || laySz <= 0) return nullptr;
+    const uint8_t* lbuf = data.data() + lb->dataOff;
+    for (int i = 0; i < totL && (size_t)(i + 1) * laySz <= (size_t)lb->len; i++) {
+      const uint8_t* row = lbuf + (size_t)i * laySz;
+      int32_t lt = rdI32(row + lType->offset);
+      const char* ln = (const char*)(row + lName->offset);
+      bool nameOk = (!wantName || std::strncmp(ln, wantName, 64) == 0);
+      bool typeOk = (wantType < 0 || lt == wantType);
+      if (nameOk && typeOk) {
+        return getBlock(rdPtr(row + lData->offset));
+      }
+    }
+    return nullptr;
+  };
+
+  for (const auto& inst : meshInsts) {
+    const BlendBlock* mb = getBlock(inst.meshAddr);
+    if (!mb) continue;
+    const uint8_t* mbuf = data.data() + mb->dataOff;
+    int32_t totVert = (fTotVert && fTotVert->offset + 4 <= (int)mb->len) ? rdI32(mbuf + fTotVert->offset) : 0;
+    int32_t totPoly = (fTotPoly && fTotPoly->offset + 4 <= (int)mb->len) ? rdI32(mbuf + fTotPoly->offset) : 0;
+    int32_t totLoop = (fTotLoop && fTotLoop->offset + 4 <= (int)mb->len) ? rdI32(mbuf + fTotLoop->offset) : 0;
+    if (totVert <= 0) continue;
+
+    const float* posPtr = nullptr;
+    const int32_t* cornerVertPtr = nullptr;
+    const float* uvPtr = nullptr;
+    const int32_t* polyOffPtr = nullptr;
+    int32_t polyOffCount = 0;
+
+    if (fPolyOff && fPolyOff->offset + ptrSize <= (int)mb->len) {
+      if (const BlendBlock* pb = getBlock(rdPtr(mbuf + fPolyOff->offset))) {
+        polyOffPtr = reinterpret_cast<const int32_t*>(data.data() + pb->dataOff);
+        polyOffCount = (int32_t)(pb->len / 4);
+      }
+    }
+
+    // 1) Blender 5.0+ AttributeStorage
+    if (fAttrStor && fAttrStor->offset + 12 <= (int)mb->len) {
+      const DnaField* asArr = findField("AttributeStorage", "dna_attributes");
+      const DnaField* asNum = findField("AttributeStorage", "dna_attributes_num");
+      auto itAttr = structByName.find("Attribute");
+      auto itArr  = structByName.find("AttributeArray");
+      if (asArr && asNum && itAttr != structByName.end() && itArr != structByName.end()) {
+        uint64_t aPtr = rdPtr(mbuf + fAttrStor->offset + asArr->offset);
+        int32_t aNum = rdI32(mbuf + fAttrStor->offset + asNum->offset);
+        const BlendBlock* ab = getBlock(aPtr);
+        int attrSz = dnaStructs[itAttr->second].totalSize;
+        const DnaField* afName = findField("Attribute", "name");
+        const DnaField* afData = findField("Attribute", "data");
+        const DnaField* afDt   = findField("Attribute", "data_type");
+        const DnaField* aaData = findField("AttributeArray", "data");
+        if (ab && afName && afData && aaData && attrSz > 0) {
+          const uint8_t* abuf = data.data() + ab->dataOff;
+          for (int i = 0; i < aNum && (size_t)(i + 1) * attrSz <= (size_t)ab->len; i++) {
+            const uint8_t* row = abuf + (size_t)i * attrSz;
+            std::string aname = readCString(rdPtr(row + afName->offset));
+            const BlendBlock* aab = getBlock(rdPtr(row + afData->offset));
+            if (!aab || aaData->offset + ptrSize > (int)aab->len) continue;
+            const BlendBlock* rawB = getBlock(rdPtr(data.data() + aab->dataOff + aaData->offset));
+            if (!rawB) continue;
+            if (aname == "position" && rawB->len >= (uint64_t)totVert * 12) {
+              posPtr = reinterpret_cast<const float*>(data.data() + rawB->dataOff);
+            } else if (aname == ".corner_vert" && rawB->len >= (uint64_t)totLoop * 4) {
+              cornerVertPtr = reinterpret_cast<const int32_t*>(data.data() + rawB->dataOff);
+            } else if (!uvPtr && afDt && rdU16(row + afDt->offset) == 6 && rawB->len >= (uint64_t)totLoop * 8) {
+              uvPtr = reinterpret_cast<const float*>(data.data() + rawB->dataOff);
+            }
+          }
+        }
+      }
+    }
+
+    // 2) Blender 3.6 - 4.x CustomData fallback
+    if (!posPtr) {
+      if (const BlendBlock* vb = findCustomDataLayer(mbuf, (size_t)mb->len, fVdata, "position", -1)) {
+        if (vb->len >= (uint64_t)totVert * 12) posPtr = reinterpret_cast<const float*>(data.data() + vb->dataOff);
+      }
+    }
+    if (!cornerVertPtr) {
+      if (const BlendBlock* lb = findCustomDataLayer(mbuf, (size_t)mb->len, fLdata, ".corner_vert", -1)) {
+        if (lb->len >= (uint64_t)totLoop * 4) cornerVertPtr = reinterpret_cast<const int32_t*>(data.data() + lb->dataOff);
+      }
+    }
+    if (!uvPtr) {
+      if (const BlendBlock* ub = findCustomDataLayer(mbuf, (size_t)mb->len, fLdata, nullptr, 49)) {
+        if (ub->len >= (uint64_t)totLoop * 8) uvPtr = reinterpret_cast<const float*>(data.data() + ub->dataOff);
+      }
+    }
+
+    // 3) Legacy Blender 2.x - 3.5 MVert / MLoop / MPoly fallback
+    std::vector<float> legacyPos;
+    std::vector<int32_t> legacyCornerVert, legacyPolyOff;
+    if (!posPtr && fMVert && fMVert->offset + ptrSize <= (int)mb->len) {
+      const BlendBlock* mvb = getBlock(rdPtr(mbuf + fMVert->offset));
+      auto itMv = structByName.find("MVert");
+      if (mvb && itMv != structByName.end()) {
+        int mvSz = dnaStructs[itMv->second].totalSize;
+        if (mvSz >= 12 && mvb->len >= (uint64_t)totVert * mvSz) {
+          legacyPos.resize((size_t)totVert * 3);
+          for (int i = 0; i < totVert; i++) {
+            std::memcpy(&legacyPos[(size_t)i * 3], data.data() + mvb->dataOff + (size_t)i * mvSz, 12);
+          }
+          posPtr = legacyPos.data();
+        }
+      }
+    }
+    if (!cornerVertPtr && fMLoop && fMLoop->offset + ptrSize <= (int)mb->len) {
+      const BlendBlock* mlb = getBlock(rdPtr(mbuf + fMLoop->offset));
+      auto itMl = structByName.find("MLoop");
+      if (mlb && itMl != structByName.end()) {
+        int mlSz = dnaStructs[itMl->second].totalSize;
+        if (mlSz >= 4 && mlb->len >= (uint64_t)totLoop * mlSz) {
+          legacyCornerVert.resize((size_t)totLoop);
+          for (int i = 0; i < totLoop; i++) {
+            legacyCornerVert[i] = rdI32(data.data() + mlb->dataOff + (size_t)i * mlSz);
+          }
+          cornerVertPtr = legacyCornerVert.data();
+        }
+      }
+    }
+    if (!polyOffPtr && fMPoly && fMPoly->offset + ptrSize <= (int)mb->len && totPoly > 0) {
+      const BlendBlock* mpb = getBlock(rdPtr(mbuf + fMPoly->offset));
+      auto itMp = structByName.find("MPoly");
+      if (mpb && itMp != structByName.end()) {
+        int mpSz = dnaStructs[itMp->second].totalSize;
+        const DnaField* mpStart = findField("MPoly", "loopstart");
+        const DnaField* mpTot   = findField("MPoly", "totloop");
+        if (mpSz >= 8 && mpStart && mpTot && mpb->len >= (uint64_t)totPoly * mpSz) {
+          legacyPolyOff.resize((size_t)totPoly + 1);
+          for (int i = 0; i < totPoly; i++) {
+            const uint8_t* row = data.data() + mpb->dataOff + (size_t)i * mpSz;
+            legacyPolyOff[i] = rdI32(row + mpStart->offset);
+            if (i + 1 == totPoly) legacyPolyOff[totPoly] = legacyPolyOff[i] + rdI32(row + mpTot->offset);
+          }
+          polyOffPtr = legacyPolyOff.data();
+          polyOffCount = totPoly + 1;
+        }
+      }
+    }
+
+    if (!posPtr || !cornerVertPtr || !polyOffPtr || polyOffCount < 2) continue;
+
+    uint32_t baseVert = (uint32_t)(outMesh.positions.size() / 3);
+    outMesh.positions.reserve(outMesh.positions.size() + (size_t)totVert * 3);
+    outMesh.uvs.resize(outMesh.uvs.size() + (size_t)totVert * 2, 0.0f);
+    for (int i = 0; i < totVert; i++) {
+      float bx = posPtr[i * 3 + 0], by = posPtr[i * 3 + 1], bz = posPtr[i * 3 + 2];
+      if (inst.hasMat) {
+        const float* M = inst.mat;
+        float wx = M[0]*bx + M[4]*by + M[8]*bz  + M[12];
+        float wy = M[1]*bx + M[5]*by + M[9]*bz  + M[13];
+        float wz = M[2]*bx + M[6]*by + M[10]*bz + M[14];
+        bx = wx; by = wy; bz = wz;
+      }
+      outMesh.positions.push_back(bx);
+      outMesh.positions.push_back(bz);
+      outMesh.positions.push_back(-by);
+    }
+
+    int32_t nFaces = std::min(totPoly, polyOffCount - 1);
+    outMesh.indices.reserve(outMesh.indices.size() + (size_t)nFaces * 3);
+    for (int32_t f = 0; f < nFaces; f++) {
+      int32_t l0 = polyOffPtr[f];
+      int32_t l1 = polyOffPtr[f + 1];
+      int32_t cnt = l1 - l0;
+      if (cnt < 3 || l0 < 0 || l1 > totLoop) continue;
+      if (uvPtr) {
+        for (int32_t k = l0; k < l1; k++) {
+          int32_t vi = cornerVertPtr[k];
+          if (vi >= 0 && vi < totVert) {
+            outMesh.uvs[(size_t)(baseVert + vi) * 2 + 0] = uvPtr[k * 2 + 0];
+            outMesh.uvs[(size_t)(baseVert + vi) * 2 + 1] = 1.0f - uvPtr[k * 2 + 1];
+          }
+        }
+      }
+      int32_t v0 = cornerVertPtr[l0];
+      if (v0 < 0 || v0 >= totVert) continue;
+      for (int32_t k = 1; k + 1 < cnt; k++) {
+        int32_t v1 = cornerVertPtr[l0 + k];
+        int32_t v2 = cornerVertPtr[l0 + k + 1];
+        if (v1 < 0 || v1 >= totVert || v2 < 0 || v2 >= totVert) continue;
+        outMesh.indices.push_back(baseVert + (uint32_t)v0);
+        outMesh.indices.push_back(baseVert + (uint32_t)v1);
+        outMesh.indices.push_back(baseVert + (uint32_t)v2);
+      }
+    }
+  }
+
+  if (outMesh.positions.empty() || outMesh.indices.size() < 3) {
+    errOut = "No mesh geometry found inside .blend file.";
+    return false;
+  }
+
+  const DnaField* imPacked = findField("Image", "packedfile");
+  const DnaField* pfSize   = findField("PackedFile", "size");
+  const DnaField* pfData   = findField("PackedFile", "data");
+  if (imPacked && pfSize && pfData) {
+    for (const auto& b : blocks) {
+      if (std::memcmp(b.code, "IM", 2) != 0) continue;
+      if (imPacked->offset + ptrSize > (int)b.len) continue;
+      const BlendBlock* pfb = getBlock(rdPtr(data.data() + b.dataOff + imPacked->offset));
+      if (!pfb || pfData->offset + ptrSize > (int)pfb->len) continue;
+      int32_t pLen = rdI32(data.data() + pfb->dataOff + pfSize->offset);
+      const BlendBlock* imgB = getBlock(rdPtr(data.data() + pfb->dataOff + pfData->offset));
+      if (!imgB || pLen <= 16 || (uint64_t)pLen > imgB->len) continue;
+      int w = 0, h = 0, ch = 0;
+      stbi_set_flip_vertically_on_load(0);
+      uint8_t* px = stbi_load_from_memory(data.data() + imgB->dataOff, pLen, &w, &h, &ch, 4);
+      if (px && w > 0 && h > 0) {
+        outMesh.texW = w;
+        outMesh.texH = h;
+        outMesh.texRgba.assign(px, px + (size_t)w * h * 4);
+        stbi_image_free(px);
+        break;
+      }
+      if (px) stbi_image_free(px);
+    }
+  }
+  // Fallback: if no packed texture was found inside .blend, check for an external PNG/JPG alongside the .blend file
+  if (outMesh.texRgba.empty()) {
+    fs::path dir = fs::path(path).parent_path();
+    std::error_code ec;
+    if (!dir.empty() && fs::is_directory(dir, ec)) {
+      for (const auto& entry : fs::directory_iterator(dir, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        std::string eext = toLowerAscii(entry.path().extension().string());
+        if (eext == ".png" || eext == ".jpg" || eext == ".jpeg") {
+          int w = 0, h = 0, ch = 0;
+          stbi_set_flip_vertically_on_load(0);
+          uint8_t* px = stbi_load(entry.path().string().c_str(), &w, &h, &ch, 4);
+          if (px && w > 0 && h > 0) {
+            outMesh.texW = w;
+            outMesh.texH = h;
+            outMesh.texRgba.assign(px, px + (size_t)w * h * 4);
+            stbi_image_free(px);
+            break;
+          }
+          if (px) stbi_image_free(px);
+        }
+      }
+    }
+  }
+  return true;
+}
+
 bool loadImportedMesh(const std::string& path, ImportedMesh& outMesh, std::string& errOut, float targetExtent) {
   if (path.empty() || !fs::exists(path)) {
     errOut = "Mesh file not found: " + path;
@@ -879,8 +1383,10 @@ bool loadImportedMesh(const std::string& path, ImportedMesh& outMesh, std::strin
     ok = loadGltfOrGlb(path, false, outMesh, errOut);
   } else if (ext == ".obj") {
     ok = loadObj(path, outMesh, errOut);
+  } else if (ext == ".blend") {
+    ok = loadBlendFile(path, outMesh, errOut);
   } else {
-    errOut = "Unsupported mesh extension (expected .glb, .gltf, or .obj): " + ext;
+    errOut = "Unsupported mesh extension (expected .blend, .glb, .gltf, or .obj): " + ext;
     return false;
   }
   if (!ok) return false;

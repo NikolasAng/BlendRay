@@ -6,6 +6,7 @@
 #include "textures.h"
 #include "renderer.h"
 #include "exporter.h"
+#include "mesh_asset.h"
 #include "project.h"
 #include "bench.h"
 #include "schematics.h"
@@ -51,6 +52,18 @@ int main(int argc, char** argv) {
     }
     if (std::strcmp(argv[i], "--test-mesh-import") == 0) {
       return runMeshImportTestCli(getExeDir());
+    }
+    if (std::strcmp(argv[i], "--test-blend") == 0 && i + 1 < argc) {
+      ImportedMesh bm;
+      std::string berr;
+      if (!loadImportedMesh(argv[i + 1], bm, berr, 2.0f)) {
+        std::fprintf(stderr, "BLEND_TEST_FAIL %s\n", berr.c_str());
+        return 1;
+      }
+      std::printf("BLEND_TEST_PASS name=\"%s\" verts=%zu tris=%zu tex=%dx%d aabb=[%.2f..%.2f, %.2f..%.2f, %.2f..%.2f]\n",
+                  bm.name.c_str(), bm.positions.size() / 3, bm.indices.size() / 3, bm.texW, bm.texH,
+                  bm.aabbMin.x, bm.aabbMax.x, bm.aabbMin.y, bm.aabbMax.y, bm.aabbMin.z, bm.aabbMax.z);
+      return 0;
     }
     if (std::strcmp(argv[i], "--test-sdf-gen") == 0) {
       return runSdfGenTestCli(getExeDir());
