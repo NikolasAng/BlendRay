@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""BlendRay AI Native SDF Schematic Generator (Local Ollama client + strict JSON validator)."""
+"""BlendRay AI Native SDF Schematic Generator (Semantic Layout DSL + Vulkan llama.cpp + Ollama)."""
 
 import argparse
 import base64
@@ -8,9 +8,17 @@ import json
 import math
 import os
 import re
+import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+from layout_solver import MATERIAL_PRESETS, shapes_to_dsl, solve_layout  # noqa: E402
 
 PRIMITIVES = {
     "sphere": "sphere",
@@ -57,97 +65,69 @@ ARRAY_MODES = {
 }
 
 SYSTEM_PROMPT = """You are an expert 3D SDF modeler for BlendRay.
-Convert the user's description (and optional reference image) into a clean multi-part BlendRay native SDF schematic JSON object.
+Build any object as semantic "parts" attached with spatial relations — BlendRay's solver computes all exact 3D coordinates automatically!
 
-COORDINATE SYSTEM:
-- Right-handed Y-up: +Y is up, +Z is front (facing viewer), +X is right.
-- Ground plane sits at y = -1.0. Objects are centered horizontally around x = 0, z = 0, spanning roughly y = -1.0 to +0.8 (height ~1.2 to 2.2 units).
-- Positions in "shapes" are local to the group at origin (0, 0, 0).
+PRIMITIVES ("type"):
+"sphere" (size:[r,r,r]), "ellipsoid" (size:[rx,ry,rz]), "box" (size:[hx,hy,hz], rnd:0..0.15),
+"cylinder" (size:[r,hy,r], taper:-0.9..0.9, hole:0..0.8), "capsule" (size:[r,hy,r]),
+"cone" (size:[r,hy,r]), "torus" (size:[majorR,tubeR,tubeR] or use "around"),
+"hexprism" (size:[r,hy,r]), "pyramid" (size:[hb,hy,hb]), "trapezoid" (size:[hx,hy,hz], trapTopWidth:0..1).
 
-PRIMITIVE TYPES ("type"):
-- "sphere": size [r, r, r]
-- "ellipsoid": size [rx, ry, rz]
-- "box": size [hx, hy, hz] (half-extents! rnd = corner bevel radius 0..0.15)
-- "cylinder": size [r, halfHeight, r] (taper = -0.9..0.9 narrows top; hole = 0..0.8 makes hollow pipe)
-- "capsule": size [r, halfHeight, r]
-- "cone": size [r, halfHeight, r]
-- "torus": size [majorR, tubeR, tubeR] (lies in XZ plane by default; rot [90,0,0] faces forward)
-- "hexprism": size [r, halfHeight, r]
-- "pyramid": size [halfBase, halfHeight, halfBase]
-- "trapezoid": size [hx, hy, hz], trapTopWidth (0..1.0)
-- "curve": spline tube defined by cp: [[x,y,z], ...] (3..8 points) and cr: [r0, ...] radii
+CSG & SMOOTHNESS:
+- "op": "union" (default) | "subtract" (hollows/cuts when placed with "inside") | "paint"
+- "k": 0.03..0.15 for smooth organic blending; "rot": [rx,ry,rz] degrees.
 
-CSG OPS ("op"):
-- "union" (default; set k > 0 e.g. 0.04..0.18 for smooth organic blending with previous shapes!)
-- "subtract" (carves/hollows out previous shapes; place AFTER the solid it cuts)
-- "intersect" (keeps overlap)
-- "paint" (recolors surface without changing geometry)
+SPATIAL RELATIONS (choose ONE per part; optional "bias":[dx,dy,dz], "overlap":0.02, "at_y":0..1):
+- "on":"ground" -> rests cleanly on floor
+- "above":"<id>" / "below":"<id>" -> stacked vertically on <id>
+- "front_of":"<id>" / "back_of":"<id>" / "left_of":"<id>" / "right_of":"<id>"
+- "sides_of":"<id>" -> auto-mirrored L/R pair (arms, wheels, handles, ears)
+- "face_pair":"<id>" -> symmetric front pair ("spread":0.2..0.8, eyes/headlights)
+- "under_corners":"<id>" -> 4 corner legs reaching the ground ("inset":0.04)
+- "inside":"<id>" -> auto-fitted inner cavity/cutout ("inset":0.06)
+- "nested_in":"<id>" -> centered inside cavity (gems, bulbs, potion liquid, cores)
+- "around":"<id>" -> auto-sized collar/belt ring ("tube":0.03, "at_y":0.5)
+- "ring_on_top":"<id>" -> radial ring on top rim ("count":4..12, spikes/petals/pillars)
 
-MODIFIERS:
-- mirror: [boolX, boolY, boolZ] (use mirror: [true, false, false] for symmetric eyes, arms, spikes, legs!)
-- shell: 0..0.25 (hollows surface)
-- arrayMode: "none" | "linear" | "radial", arrayCount: 2..12, arraySpacing: 0.2..3.0 (great for crown spikes, ribs, pillars, bolts!)
+MATERIAL PRESETS ("mat", or custom "col":"#rrggbb", "roughness", "metallic", "emission"):
+dark_metal, gold, silver, bronze, copper, iron, obsidian, oak_wood, walnut_wood, stone, marble,
+fabric_red, fabric_blue, fabric_green, fabric_purple, leather, matte_white, plastic_black,
+glass, water, amethyst_glow, cyan_glow, amber_glow, emerald_glow, crimson_glow.
 
-PBR MATERIALS:
-- col: "#rrggbb" hex OR [r, g, b] in 0..1
-- roughness: 0.05..0.98
-- metallic: 0.0..1.0
-- emission: 0.0..6.0, emissiveCol: "#rrggbb" (great for glowing crystals, eyes, energy cores!)
-- transmission: 0.0..1.0, ior: 1.0..2.5 (glass/gems)
-- clearcoat: 0.0..1.0, edgeWear: 0.0..0.6
-- procMat: "none" | "wood" | "fabric" | "stone" | "metal" | "painted" | "plastic"
+OUTPUT STRICT JSON ONLY ({"group_name": "...", "parts": [...]}):
 
-OUTPUT FORMAT (STRICT JSON ONLY, NO PROSE):
-{
-  "group_name": "Short Title",
-  "shapes": [
-    {
-      "name": "Base Pedestal",
-      "type": "cylinder",
-      "op": "union",
-      "pos": [0.0, -0.75, 0.0],
-      "size": [0.45, 0.22, 0.45],
-      "rot": [0.0, 0.0, 0.0],
-      "rnd": 0.03,
-      "k": 0.05,
-      "col": "#242632",
-      "roughness": 0.35,
-      "metallic": 0.85,
-      "procMat": "metal",
-      "edgeWear": 0.25
-    }
-  ]
-}
-
-EXAMPLE 1 ("glowing amethyst chalice relic with gold face stem"):
+EXAMPLE 1 ("glowing amethyst chalice relic"):
 {
   "group_name": "Amethyst Relic Chalice",
-  "shapes": [
-    {"name": "Foot Base", "type": "cylinder", "pos": [0, -0.82, 0], "size": [0.42, 0.14, 0.42], "taper": 0.35, "rnd": 0.02, "col": "#1c1f2b", "roughness": 0.32, "metallic": 0.85, "procMat": "metal", "edgeWear": 0.2},
-    {"name": "Gold Stem Face", "type": "ellipsoid", "pos": [0, -0.45, 0.02], "size": [0.19, 0.26, 0.18], "col": "#d4a63a", "roughness": 0.24, "metallic": 0.92, "k": 0.04},
-    {"name": "Brow Band", "type": "box", "pos": [0, -0.22, 0.05], "size": [0.16, 0.04, 0.14], "rnd": 0.02, "col": "#b88628", "roughness": 0.28, "metallic": 0.90},
-    {"name": "Crown Cup", "type": "cylinder", "pos": [0, 0.16, 0], "size": [0.48, 0.32, 0.48], "taper": -0.22, "rnd": 0.03, "col": "#1b1d28", "roughness": 0.34, "metallic": 0.82, "procMat": "metal", "edgeWear": 0.28},
-    {"name": "Cup Hollow", "type": "cylinder", "op": "subtract", "pos": [0, 0.26, 0], "size": [0.39, 0.28, 0.39], "col": "#1b1d28"},
-    {"name": "Gold Trim Ring", "type": "torus", "pos": [0, 0.02, 0], "size": [0.46, 0.035, 0.035], "col": "#e0b347", "roughness": 0.20, "metallic": 0.95},
-    {"name": "Crown Spikes", "type": "cone", "pos": [0.42, 0.52, 0], "size": [0.09, 0.26, 0.09], "arrayMode": "radial", "arrayCount": 8, "col": "#252938", "roughness": 0.30, "metallic": 0.88},
-    {"name": "Amethyst Core Orb", "type": "sphere", "pos": [0, 0.38, 0], "size": [0.28, 0.28, 0.28], "col": "#a65cff", "roughness": 0.08, "transmission": 0.82, "ior": 1.55, "emission": 2.4, "emissiveCol": "#b46cff", "clearcoat": 0.8}
+  "parts": [
+    {"id": "base", "type": "cylinder", "size": [0.42, 0.14, 0.42], "taper": 0.35, "rnd": 0.02, "on": "ground", "mat": "dark_metal"},
+    {"id": "stem", "type": "ellipsoid", "size": [0.18, 0.25, 0.17], "above": "base", "overlap": 0.04, "k": 0.04, "mat": "gold"},
+    {"id": "cup", "type": "cylinder", "size": [0.46, 0.30, 0.46], "taper": -0.22, "above": "stem", "overlap": 0.04, "mat": "dark_metal"},
+    {"id": "hollow", "type": "cylinder", "op": "subtract", "inside": "cup", "inset": 0.08, "bias": [0, 0.08, 0]},
+    {"id": "trim", "type": "torus", "around": "cup", "at_y": 0.32, "tube": 0.035, "mat": "gold"},
+    {"id": "spikes", "type": "cone", "size": [0.08, 0.22, 0.08], "ring_on_top": "cup", "count": 8, "mat": "dark_metal"},
+    {"id": "orb", "type": "sphere", "size": [0.24, 0.24, 0.24], "nested_in": "cup", "at_y": 0.65, "mat": "amethyst_glow"}
   ]
 }
 
-EXAMPLE 2 ("warm wooden desk lamp"):
+EXAMPLE 2 ("purple stylized octopus merchant with glowing cyan gems"):
 {
-  "group_name": "Studio Desk Lamp",
-  "shapes": [
-    {"name": "Weighted Base", "type": "cylinder", "pos": [0, -0.92, 0], "size": [0.38, 0.07, 0.38], "rnd": 0.02, "col": "#6e472b", "roughness": 0.55, "procMat": "wood"},
-    {"name": "Lower Arm", "type": "capsule", "pos": [0, -0.52, -0.10], "size": [0.04, 0.36, 0.04], "rot": [-18, 0, 0], "col": "#2c2f36", "roughness": 0.35, "metallic": 0.8},
-    {"name": "Upper Arm", "type": "capsule", "pos": [0, -0.04, 0.02], "size": [0.035, 0.34, 0.035], "rot": [28, 0, 0], "col": "#2c2f36", "roughness": 0.35, "metallic": 0.8, "k": 0.03},
-    {"name": "Shade Outer", "type": "cone", "pos": [0, 0.24, 0.22], "size": [0.26, 0.20, 0.26], "rot": [40, 0, 0], "col": "#d88d3a", "roughness": 0.38, "metallic": 0.35, "clearcoat": 0.4},
-    {"name": "Shade Cutout", "type": "cone", "op": "subtract", "pos": [0, 0.19, 0.26], "size": [0.22, 0.18, 0.22], "rot": [40, 0, 0]},
-    {"name": "Warm Bulb", "type": "sphere", "pos": [0, 0.17, 0.27], "size": [0.09, 0.09, 0.09], "col": "#fff0c8", "emission": 4.5, "emissiveCol": "#ffd584"}
+  "group_name": "Octopus Merchant",
+  "parts": [
+    {"id": "pedestal", "type": "cylinder", "size": [0.56, 0.08, 0.56], "on": "ground", "mat": "stone"},
+    {"id": "tentacles", "type": "capsule", "size": [0.09, 0.28, 0.09], "rot": [0, 0, -52], "ring_on_top": "pedestal", "inset": 0.18, "count": 6, "k": 0.08, "mat": "fabric_purple"},
+    {"id": "body", "type": "ellipsoid", "size": [0.34, 0.36, 0.32], "above": "pedestal", "overlap": 0.02, "k": 0.06, "mat": "fabric_purple"},
+    {"id": "vest", "type": "cylinder", "size": [0.35, 0.18, 0.35], "nested_in": "body", "at_y": 0.42, "mat": "leather"},
+    {"id": "belt", "type": "torus", "around": "vest", "at_y": 0.35, "tube": 0.035, "mat": "gold"},
+    {"id": "head", "type": "sphere", "size": [0.30, 0.28, 0.29], "above": "body", "overlap": 0.08, "k": 0.06, "mat": "fabric_purple"},
+    {"id": "eyes", "type": "sphere", "size": [0.055, 0.065, 0.04], "face_pair": "head", "spread": 0.44, "at_y": 0.60, "mat": "amber_glow"},
+    {"id": "hat", "type": "cone", "size": [0.30, 0.26, 0.30], "above": "head", "overlap": 0.04, "mat": "fabric_blue"},
+    {"id": "arms", "type": "capsule", "size": [0.065, 0.22, 0.065], "rot": [0, 0, -32], "sides_of": "body", "at_y": 0.60, "k": 0.05, "mat": "fabric_purple"},
+    {"id": "chest_gem", "type": "sphere", "size": [0.075, 0.075, 0.075], "front_of": "vest", "at_y": 0.55, "mat": "cyan_glow"}
   ]
 }
 
-Design 6 to 36 clean, well-proportioned shapes representing the subject thoroughly. Output ONLY valid JSON."""
+Design 6 to 20 well-proportioned semantic parts representing the user request cleanly. Output ONLY valid JSON."""
 
 
 def fail(code: int, msg: str) -> None:
@@ -211,10 +191,34 @@ def extract_json_text(raw: str) -> str:
     if fence:
         txt = fence.group(1).strip()
     start = txt.find("{")
+    if start < 0:
+        return txt
+    depth = 0
+    in_str = False
+    esc = False
+    for i in range(start, len(txt)):
+        ch = txt[i]
+        if esc:
+            esc = False
+            continue
+        if in_str:
+            if ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return txt[start : i + 1]
     end = txt.rfind("}")
-    if start >= 0 and end > start:
+    if end > start:
         return txt[start : end + 1]
-    return txt
+    return txt[start:]
 
 
 def validate_and_normalize_schematic(raw_text: str) -> dict:
@@ -225,13 +229,20 @@ def validate_and_normalize_schematic(raw_text: str) -> dict:
         raise ValueError(f"Model returned invalid JSON: {exc}")
 
     if isinstance(data, list):
-        data = {"group_name": "AI Schematic", "shapes": data}
+        if data and isinstance(data[0], dict) and any(k in data[0] for k in ("on", "above", "below", "front_of", "back_of", "sides_of", "face_pair", "under_corners", "inside", "nested_in", "around", "ring_on_top", "mat")):
+            data = {"group_name": "AI Schematic", "parts": data}
+        else:
+            data = {"group_name": "AI Schematic", "shapes": data}
     if not isinstance(data, dict):
-        raise ValueError("Top-level JSON must be an object with a 'shapes' array.")
+        raise ValueError("Top-level JSON must be an object with 'parts' or 'shapes'.")
+
+    # Dual-mode: if Semantic Layout DSL ("parts") is provided, solve constraints into exact shapes[]
+    if isinstance(data.get("parts"), list) and len(data["parts"]) > 0 and not data.get("shapes"):
+        data = solve_layout(data)
 
     raw_shapes = data.get("shapes")
     if not isinstance(raw_shapes, list) or len(raw_shapes) == 0:
-        raise ValueError("JSON contains no 'shapes' entries.")
+        raise ValueError("JSON contains no 'parts' or 'shapes' entries.")
 
     group_name = str(data.get("group_name") or data.get("name") or "AI Schematic").strip()[:48]
     if not group_name:
@@ -341,12 +352,38 @@ def _discover_gguf(script_dir: str, explicit_path: str = "") -> str:
     return os.path.join(models_dir, ggufs[0]) if ggufs else ""
 
 
+def _discover_llama_cli(script_dir: str) -> str:
+    llama_dir = os.path.join(script_dir, "llama_bin")
+    for exe in ("llama-completion.exe", "llama-cli.exe", "llama-completion", "llama-cli"):
+        cand = os.path.join(llama_dir, exe)
+        if os.path.isfile(cand):
+            return cand
+    return ""
+
+
 def _probe_gguf(script_dir: str, explicit_path: str = "") -> str:
-    if importlib.util.find_spec("llama_cpp") is None:
-        return "GGUF:MISSING:llama-cpp-python not installed"
     mpath = _discover_gguf(script_dir, explicit_path)
     if not mpath:
         return "GGUF:MISSING:No .gguf model in plugins/ai_worker/models"
+    cli = _discover_llama_cli(script_dir)
+    if cli:
+        return f"GGUF:OK:{os.path.basename(mpath)} (Vulkan)"
+    if importlib.util.find_spec("llama_cpp") is None:
+        return "GGUF:MISSING:llama.cpp runtime not installed — click Install Small Model"
+    # Isolated check so AVX-512 wheels (0xC000001d on Zen2/etc.) never crash --probe
+    try:
+        cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        rc = subprocess.run(
+            [sys.executable, "-c", "import llama_cpp; llama_cpp.llama_print_system_info()"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=6,
+            creationflags=cflags,
+        ).returncode
+        if rc != 0:
+            return "GGUF:MISSING:Incompatible llama-cpp CPU build — click Install Small Model"
+    except Exception:
+        return "GGUF:MISSING:Incompatible llama-cpp CPU build — click Install Small Model"
     return f"GGUF:OK:{os.path.basename(mpath)}"
 
 
@@ -374,10 +411,65 @@ def call_local_gguf(gguf_path: str, user_text: str) -> str:
     mpath = _discover_gguf(script_dir, gguf_path)
     if not mpath:
         fail(3, "No GGUF model found in plugins/ai_worker/models. Click 'Install Small Model (~1.1 GB)'.")
+
+    cli = _discover_llama_cli(script_dir)
+    if cli:
+        sys.stdout.write("STAGE:loading_model\n")
+        sys.stdout.flush()
+        chat_prompt = (
+            f"<|im_start|>system\n{SYSTEM_PROMPT}<|im_end|>\n"
+            f"<|im_start|>user\n{user_text}<|im_end|>\n"
+            "<|im_start|>assistant\n"
+        )
+        fd, tmp_prompt = tempfile.mkstemp(prefix="br_prompt_", suffix=".txt")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as tf:
+                tf.write(chat_prompt)
+            sys.stdout.write("STAGE:generating\n")
+            sys.stdout.flush()
+            cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            threads = str(max(2, (os.cpu_count() or 4) // 2))
+            last_err = ""
+            for ngl in ("99", "0"):
+                cmd = [
+                    cli,
+                    "-m", mpath,
+                    "-f", tmp_prompt,
+                    "-no-cnv",
+                    "--no-display-prompt",
+                    "-t", threads,
+                    "-ngl", ngl,
+                    "-c", "4096",
+                    "-n", "1200",
+                    "--temp", "0.25",
+                    "-j", '{"type":"object"}',
+                ]
+                proc = subprocess.run(
+                    cmd,
+                    cwd=os.path.dirname(cli),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=180,
+                    creationflags=cflags,
+                )
+                out = (proc.stdout or "").strip()
+                if proc.returncode == 0 and out:
+                    return out
+                last_err = (proc.stderr or proc.stdout or f"exit={proc.returncode}").strip()
+            fail(4, f"llama.cpp inference failed for '{os.path.basename(mpath)}': {last_err[:260]}")
+        finally:
+            try:
+                os.remove(tmp_prompt)
+            except OSError:
+                pass
+        return ""
+
     try:
         from llama_cpp import Llama
     except ImportError as exc:
-        fail(3, f"llama-cpp-python not installed ({exc}). Click 'Install Small Model (~1.1 GB)'.")
+        fail(3, f"llama.cpp runtime not installed ({exc}). Click 'Install Small Model (~1.1 GB)'.")
 
     sys.stdout.write("STAGE:loading_model\n")
     sys.stdout.flush()
@@ -396,8 +488,8 @@ def call_local_gguf(gguf_path: str, user_text: str) -> str:
                 {"role": "user", "content": user_text},
             ],
             response_format={"type": "json_object"},
-            temperature=0.35,
-            max_tokens=2048,
+            temperature=0.25,
+            max_tokens=1400,
         )
         content = (((res.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
         if not content.strip():
@@ -501,7 +593,16 @@ def main() -> None:
     parts = []
     if args.refine_json and os.path.isfile(args.refine_json):
         with open(args.refine_json, "r", encoding="utf-8") as rf:
-            parts.append("EXISTING BLENDRAY SDF GROUP TO MODIFY/REFINE:\n" + rf.read())
+            ref_txt = rf.read()
+        try:
+            ref_obj = json.loads(ref_txt)
+            if isinstance(ref_obj, dict) and isinstance(ref_obj.get("shapes"), list):
+                ref_dsl = shapes_to_dsl(ref_obj)
+                parts.append("EXISTING GROUP DSL:\n" + json.dumps(ref_dsl, separators=(",", ":")))
+            else:
+                parts.append("EXISTING GROUP DSL:\n" + ref_txt)
+        except Exception:
+            parts.append("EXISTING GROUP DSL:\n" + ref_txt)
     if args.prompt.strip():
         parts.append("USER REQUEST:\n" + args.prompt.strip())
     elif args.image.strip():

@@ -17,14 +17,59 @@ if (-not (Test-Path $py)) {
 }
 
 Write-Output "STAGE:deps"
-Write-Output "[1/3] Installing llama-cpp-python (CPU prebuilt wheel) + huggingface_hub..."
+Write-Output "[1/3] Installing huggingface_hub and official llama.cpp Vulkan x64 runtime..."
 & $py -m pip install --upgrade huggingface_hub
 if ($LASTEXITCODE -ne 0) { Fail-Setup "Failed to install huggingface_hub." }
 
-& $py -m pip install llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
-if ($LASTEXITCODE -ne 0) {
-  & $py -m pip install llama-cpp-python
-  if ($LASTEXITCODE -ne 0) { Fail-Setup "Failed to install llama-cpp-python wheel." }
+$llamaDir = Join-Path $PSScriptRoot "llama_bin"
+$hasLlamaExe = (Test-Path (Join-Path $llamaDir "llama-completion.exe")) -or (Test-Path (Join-Path $llamaDir "llama-cli.exe"))
+if (-not $hasLlamaExe) {
+  New-Item -ItemType Directory -Force -Path $llamaDir | Out-Null
+  & $py -c "
+import json, os, shutil, urllib.request, zipfile
+
+rels = json.loads(urllib.request.urlopen('https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=8', timeout=20).read())
+dl_url, fname = '', ''
+for r in rels:
+    for a in r.get('assets', []):
+        nm = a.get('name', '').lower()
+        if nm.endswith('-bin-win-vulkan-x64.zip'):
+            dl_url = a['browser_download_url']
+            fname = a['name']
+            break
+    if dl_url:
+        break
+if not dl_url:
+    for r in rels:
+        for a in r.get('assets', []):
+            nm = a.get('name', '').lower()
+            if nm.endswith('-bin-win-cpu-x64.zip'):
+                dl_url = a['browser_download_url']
+                fname = a['name']
+                break
+        if dl_url:
+            break
+if not dl_url:
+    raise RuntimeError('No Windows llama.cpp release archive found.')
+
+zip_path = os.path.join(r'$llamaDir', fname)
+print('Downloading', fname)
+urllib.request.urlretrieve(dl_url, zip_path)
+with zipfile.ZipFile(zip_path, 'r') as zf:
+    zf.extractall(r'$llamaDir')
+os.remove(zip_path)
+# Flatten nested folder if release wrapped files inside a top-level folder
+entries = os.listdir(r'$llamaDir')
+if len(entries) == 1 and os.path.isdir(os.path.join(r'$llamaDir', entries[0])):
+    sub = os.path.join(r'$llamaDir', entries[0])
+    for item in os.listdir(sub):
+        shutil.move(os.path.join(sub, item), os.path.join(r'$llamaDir', item))
+    os.rmdir(sub)
+print('EXTRACTED_LLAMA_BIN:', len(os.listdir(r'$llamaDir')))
+"
+  if ($LASTEXITCODE -ne 0) { Fail-Setup "Failed to download/extract llama.cpp Windows Vulkan runtime." }
+} else {
+  Write-Output "[1/3] llama.cpp runtime already present in llama_bin."
 }
 
 Write-Output "STAGE:model"
@@ -49,7 +94,7 @@ print('SAVED_GGUF:', os.path.getsize(r'$targetGguf'))
 }
 
 Write-Output "STAGE:verify"
-Write-Output "[3/3] Verifying GGUF model & llama_cpp..."
+Write-Output "[3/3] Verifying GGUF model & llama.cpp runtime..."
 & $py (Join-Path $PSScriptRoot "sdf_generator.py") --probe
 Write-Output "Small GGUF model setup complete."
 exit 0

@@ -26,6 +26,7 @@ plugins/ai_worker/__pycache__/
 plugins/ai_worker/TripoSR/
 plugins/ai_worker/Hunyuan3D-2/
 plugins/ai_worker/models/
+plugins/ai_worker/llama_bin/
 plugins/ai_worker/dataset/
 plugins/ai_worker/weights/
 ai_drafts/

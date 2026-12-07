@@ -13,6 +13,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
+from layout_solver import shapes_to_dsl, solve_layout  # noqa: E402
 from sdf_generator import SYSTEM_PROMPT  # noqa: E402
 
 COLORS = [
@@ -152,6 +153,7 @@ def main() -> None:
     parser.add_argument("--val-out", default="", help="Optional validation JSONL output path")
     parser.add_argument("--per-item", type=int, default=10, help="Augmented generation samples per base schematic")
     parser.add_argument("--refine-per-item", type=int, default=2, help="Refinement edit samples per base schematic")
+    parser.add_argument("--format", default="dsl", choices=["dsl", "raw"], help="Training target format (dsl or raw)")
     parser.add_argument("--val-ratio", type=float, default=0.05, help="Fraction of base schematics held out for --val-out")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
@@ -160,6 +162,7 @@ def main() -> None:
     if not train_out:
         parser.error("Either --train-out or --out must be provided.")
 
+    use_dsl = (args.format == "dsl")
     rng = random.Random(args.seed)
     base_records = _load_jsonl(args.inp)
     if args.user_in and os.path.isfile(args.user_in):
@@ -173,23 +176,32 @@ def main() -> None:
     else:
         val_set = set()
 
+    def _to_target(obj: dict) -> dict:
+        if not use_dsl:
+            return obj
+        dsl = shapes_to_dsl(obj)
+        solve_layout(dsl)
+        return dsl
+
     train_records = []
     val_records = []
     for idx, rec in enumerate(base_records):
         bucket = val_records if idx in val_set else train_records
         base_out = rec["output"]
+        base_target = _to_target(base_out)
         base_prompt = rec.get("prompt") or f"Create a {base_out.get('group_name', 'Object')}"
-        bucket.append(make_chat_sample(base_prompt, base_out))
+        bucket.append(make_chat_sample(base_prompt, base_target))
 
-        base_json_compact = json.dumps(base_out, separators=(",", ":"))
+        base_json_compact = json.dumps(base_target, separators=(",", ":"))
         for _ in range(max(0, args.per_item)):
             p_txt, _, mut_obj = mutate_entry(base_out, rng)
-            bucket.append(make_chat_sample(p_txt, mut_obj))
+            bucket.append(make_chat_sample(p_txt, _to_target(mut_obj)))
 
         for _ in range(max(0, args.refine_per_item)):
             _, edit_txt, mut_obj = mutate_entry(base_out, rng)
-            refine_user = f"EXISTING GROUP JSON:\n{base_json_compact}\n\nUSER REQUEST:\n{edit_txt}"
-            bucket.append(make_chat_sample(refine_user, mut_obj))
+            tag = "EXISTING GROUP DSL:" if use_dsl else "EXISTING GROUP JSON:"
+            refine_user = f"{tag}\n{base_json_compact}\n\nUSER REQUEST:\n{edit_txt}"
+            bucket.append(make_chat_sample(refine_user, _to_target(mut_obj)))
 
     os.makedirs(os.path.dirname(os.path.abspath(train_out)), exist_ok=True)
     with open(train_out, "w", encoding="utf-8") as f:
