@@ -1,4 +1,6 @@
 #include "exporter.h"
+#include "textures.h"
+#include "stb_image_write.h"
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -10,6 +12,8 @@
 #include <thread>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <unordered_map>
 
 static constexpr float TAU = 6.28318530718f;
 
@@ -551,7 +555,112 @@ PickResult pickRayCpu(const std::vector<Shape>& ops, const Vec3& ro, const Vec3&
   return {};
 }
 
-MeshData buildMeshMultiThreaded(const std::vector<Shape>& ops, int res) {
+static void stbiVecWriteCb(void* ctx, void* data, int size) {
+  auto* out = static_cast<std::vector<uint8_t>*>(ctx);
+  auto* bytes = static_cast<const uint8_t*>(data);
+  out->insert(out->end(), bytes, bytes + size);
+}
+
+// Synthesize a crisp 128x128 PNG for any of the 10 built-in procedural decals (0..9)
+static void encodeBuiltinDecalPng(int slot, std::vector<uint8_t>& outPng) {
+  outPng.clear();
+  const int W = 128;
+  std::vector<uint8_t> rgba((size_t)W * W * 4);
+  for (int y = 0; y < W; y++) {
+    float v = ((float)y + 0.5f) / (float)W;
+    for (int x = 0; x < W; x++) {
+      float u = ((float)x + 0.5f) / (float)W;
+      float r = 0.8f, g = 0.8f, b = 0.8f;
+      if (slot == 0) { // Checker
+        int chk = (((int)(u * 8.0f) + (int)(v * 8.0f)) & 1);
+        r = g = b = chk ? 0.90f : 0.16f;
+      } else if (slot == 1) { // Carbon
+        int a = ((int)(u * 16.0f) + (int)(v * 16.0f)) & 1;
+        float k = a ? 0.24f : 0.12f;
+        r = k; g = k * 1.02f; b = k * 1.08f;
+      } else if (slot == 2) { // Brushed
+        float st = 0.72f + 0.12f * std::sin(v * 180.0f) + 0.06f * std::sin(u * 19.0f + v * 73.0f);
+        r = st; g = st * 1.01f; b = st * 1.04f;
+      } else if (slot == 3) { // Wood
+        float w = 0.5f + 0.5f * std::sin((u * 10.0f + 0.35f * std::sin(v * 12.0f)) * 6.283185f);
+        r = 0.42f + 0.24f * w; g = 0.24f + 0.16f * w; b = 0.12f + 0.08f * w;
+      } else if (slot == 4) { // Marble
+        float m = 0.5f + 0.5f * std::sin((u * 4.0f + v * 3.0f + 0.6f * std::sin(u * 11.0f - v * 9.0f)) * 3.14159f);
+        float vein = std::pow(m, 0.45f);
+        r = 0.32f + 0.62f * vein; g = 0.33f + 0.61f * vein; b = 0.36f + 0.58f * vein;
+      } else if (slot == 5) { // Brick
+        int row = (int)(v * 8.0f);
+        float bu = std::fmod(u * 4.0f + (row & 1) * 0.5f, 1.0f);
+        float bv = std::fmod(v * 8.0f, 1.0f);
+        bool mortar = (bu < 0.06f || bv < 0.10f);
+        if (mortar) { r = 0.72f; g = 0.70f; b = 0.66f; }
+        else { r = 0.66f; g = 0.26f; b = 0.18f; }
+      } else if (slot == 6) { // Hex Tech
+        float hx = std::abs(std::fmod(u * 6.0f, 1.0f) - 0.5f);
+        float hy = std::abs(std::fmod(v * 6.0f, 1.0f) - 0.5f);
+        bool edge = (hx > 0.42f || hy > 0.42f);
+        r = edge ? 0.24f : 0.14f; g = edge ? 0.68f : 0.20f; b = edge ? 0.85f : 0.28f;
+      } else if (slot == 7) { // Stripes
+        bool st = (std::fmod((u + v) * 6.0f, 1.0f) < 0.5f);
+        r = st ? 0.90f : 0.18f; g = st ? 0.62f : 0.20f; b = st ? 0.24f : 0.25f;
+      } else if (slot == 8) { // Dots
+        float dx = std::fmod(u * 8.0f, 1.0f) - 0.5f;
+        float dy = std::fmod(v * 8.0f, 1.0f) - 0.5f;
+        bool dot = (dx * dx + dy * dy < 0.08f);
+        r = dot ? 0.92f : 0.22f; g = dot ? 0.88f : 0.25f; b = dot ? 0.76f : 0.32f;
+      } else { // Circuit
+        bool line = (std::fmod(u * 10.0f, 1.0f) < 0.08f || std::fmod(v * 10.0f, 1.0f) < 0.08f);
+        r = line ? 0.18f : 0.08f; g = line ? 0.80f : 0.18f; b = line ? 0.55f : 0.14f;
+      }
+      size_t o = ((size_t)y * W + x) * 4;
+      rgba[o + 0] = (uint8_t)clampf(r * 255.0f, 0.0f, 255.0f);
+      rgba[o + 1] = (uint8_t)clampf(g * 255.0f, 0.0f, 255.0f);
+      rgba[o + 2] = (uint8_t)clampf(b * 255.0f, 0.0f, 255.0f);
+      rgba[o + 3] = 255;
+    }
+  }
+  stbi_write_png_to_func(stbiVecWriteCb, &outPng, W, W, 4, rgba.data(), W * 4);
+}
+
+static ExportMaterial makeExportMaterial(const Shape& s, const TextureBank* texBank, int idx) {
+  ExportMaterial em;
+  em.name = "Mat_" + std::to_string(idx);
+  em.col = s.col;
+  em.roughness = clampf(s.roughness, 0.04f, 1.0f);
+  em.metallic = clampf(s.metallic, 0.0f, 1.0f);
+  em.emission = std::max(0.0f, s.emission);
+  em.emissiveCol = s.emissiveCol;
+  em.decSlot = s.decSlot;
+  em.decTile = std::max(0.05f, s.decTile);
+  em.decAlpha = clampf(s.decAlpha, 0.0f, 1.0f);
+
+  if (texBank && s.decSlot >= 0) {
+    if (s.decSlot >= BUILTIN_DEC_COUNT && s.decSlot < TOTAL_DEC_SLOTS) {
+      const auto& raw = texBank->decRawBytes(s.decSlot - BUILTIN_DEC_COUNT);
+      if (!raw.empty()) {
+        em.texBytes = raw;
+        bool isPng = (raw.size() >= 4 && raw[0] == 0x89 && raw[1] == 0x50 && raw[2] == 0x4E && raw[3] == 0x47);
+        em.texMime = isPng ? "image/png" : "image/jpeg";
+        em.texExt  = isPng ? ".png" : ".jpg";
+      }
+    } else if (s.decSlot < BUILTIN_DEC_COUNT) {
+      encodeBuiltinDecalPng(s.decSlot, em.texBytes);
+      em.texMime = "image/png";
+      em.texExt  = ".png";
+    }
+  }
+  return em;
+}
+
+static void boxProjectUv(Vec3 p, Vec3 n, float tile, float& outU, float& outV) {
+  float ax = std::abs(n.x), ay = std::abs(n.y), az = std::abs(n.z);
+  float sc = tile * 0.5f;
+  if (ax >= ay && ax >= az) { outU = p.z * sc + 0.5f; outV = p.y * sc + 0.5f; }
+  else if (ay >= ax && ay >= az) { outU = p.x * sc + 0.5f; outV = p.z * sc + 0.5f; }
+  else { outU = p.x * sc + 0.5f; outV = p.y * sc + 0.5f; }
+}
+
+MeshData buildMeshMultiThreaded(const std::vector<Shape>& ops, int res, const TextureBank* texBank) {
   auto flat = flattenScene(ops);
   MeshData m;
   if (flat.empty()) return m;
@@ -650,19 +759,137 @@ MeshData buildMeshMultiThreaded(const std::vector<Shape>& ops, int res) {
       else        { m.T.insert(m.T.end(), {(uint32_t)q0,(uint32_t)q2,(uint32_t)q1,(uint32_t)q0,(uint32_t)q3,(uint32_t)q2}); }
     }
   }
+
+  // Assign each triangle to its winning stroke material (preserving PBR + HD textures)
+  size_t nTris = m.T.size() / 3;
+  m.triMat.assign(nTris, 0);
+  std::unordered_map<int, int> origIdxToMat;
+  for (size_t t = 0; t < nTris; t++) {
+    uint32_t ia = m.T[t * 3 + 0] * 3, ib = m.T[t * 3 + 1] * 3, ic = m.T[t * 3 + 2] * 3;
+    Vec3 mid = {(m.P[ia] + m.P[ib] + m.P[ic]) / 3.0f,
+                (m.P[ia + 1] + m.P[ib + 1] + m.P[ic + 1]) / 3.0f,
+                (m.P[ia + 2] + m.P[ib + 2] + m.P[ic + 2]) / 3.0f};
+    int winOrig = -1;
+    evalFlat(flat, mid, &winOrig, -1, true);
+    if (winOrig < 0 || winOrig >= (int)ops.size()) winOrig = 0;
+    auto it = origIdxToMat.find(winOrig);
+    if (it != origIdxToMat.end()) {
+      m.triMat[t] = it->second;
+    } else {
+      int mIdx = (int)m.mats.size();
+      m.mats.push_back(makeExportMaterial(ops[winOrig], texBank, mIdx));
+      origIdxToMat[winOrig] = mIdx;
+      m.triMat[t] = mIdx;
+    }
+  }
   return m;
 }
 
 bool exportObjFile(const MeshData& m, const std::string& path) {
+  if (m.nv == 0 || m.T.empty()) return false;
+  namespace fs = std::filesystem;
+  fs::path objPath(path);
+  fs::path mtlPath = objPath;
+  mtlPath.replace_extension(".mtl");
+  std::string mtlName = mtlPath.filename().string();
+  std::string stem = objPath.stem().string();
+  fs::path dir = objPath.parent_path();
+
+  std::vector<ExportMaterial> mats = m.mats;
+  if (mats.empty()) { ExportMaterial def; mats.push_back(def); }
+
+  // Write companion .mtl + extracted texture files for full compatibility in Blender/Unity/Unreal/3D Viewer
+  {
+    std::ofstream mf(mtlPath);
+    if (mf) {
+      mf << "# BlendRay PBR Material Library\n" << std::fixed << std::setprecision(4);
+      for (size_t mi = 0; mi < mats.size(); mi++) {
+        const auto& mat = mats[mi];
+        mf << "\nnewmtl " << mat.name << "\n";
+        if (!mat.texBytes.empty()) {
+          mf << "Kd 1.0000 1.0000 1.0000\n";
+        } else {
+          mf << "Kd " << mat.col.x << " " << mat.col.y << " " << mat.col.z << "\n";
+        }
+        float spec = clampf(0.15f + 0.85f * mat.metallic + (1.0f - mat.roughness) * 0.4f, 0.05f, 1.0f);
+        float ns = clampf((1.0f - mat.roughness) * (1.0f - mat.roughness) * 250.0f, 4.0f, 250.0f);
+        mf << "Ks " << spec << " " << spec << " " << spec << "\n";
+        mf << "Ns " << ns << "\n";
+        if (mat.emission > 0.001f) {
+          float es = std::min(mat.emission, 10.0f);
+          mf << "Ke " << (mat.emissiveCol.x * es) << " " << (mat.emissiveCol.y * es) << " " << (mat.emissiveCol.z * es) << "\n";
+        }
+        mf << "d 1.0000\nillum 2\n";
+        if (!mat.texBytes.empty()) {
+          std::string texFn = stem + "_tex_" + std::to_string(mi) + mat.texExt;
+          fs::path texFull = dir.empty() ? fs::path(texFn) : (dir / texFn);
+          std::ofstream tf(texFull, std::ios::binary);
+          if (tf) {
+            tf.write((const char*)mat.texBytes.data(), (std::streamsize)mat.texBytes.size());
+            mf << "map_Kd " << texFn << "\n";
+          }
+        }
+      }
+    }
+  }
+
+  // Compute smooth vertex normals
+  std::vector<float> norm(m.nv * 3, 0.0f);
+  for (size_t i = 0; i < m.T.size(); i += 3) {
+    uint32_t a = m.T[i]*3, b = m.T[i+1]*3, c = m.T[i+2]*3;
+    Vec3 va{m.P[a],m.P[a+1],m.P[a+2]}, vb{m.P[b],m.P[b+1],m.P[b+2]}, vc{m.P[c],m.P[c+1],m.P[c+2]};
+    Vec3 n = vCross(vb - va, vc - va);
+    for (uint32_t k : {a,b,c}) { norm[k]+=n.x; norm[k+1]+=n.y; norm[k+2]+=n.z; }
+  }
+  for (int i = 0; i < m.nv; i++) {
+    Vec3 n = vNorm({norm[i*3], norm[i*3+1], norm[i*3+2]});
+    norm[i*3]=n.x; norm[i*3+1]=n.y; norm[i*3+2]=n.z;
+  }
+
   std::ofstream f(path);
   if (!f) return false;
-  f << "# BlendRay Native C++ Export\n" << std::fixed;
+  f << "# BlendRay Native C++ Export (OBJ + MTL + UVs)\n" << std::fixed;
+  f << "mtllib " << mtlName << "\n";
   for (int i = 0; i < m.nv; i++) {
     f << std::setprecision(5) << "v " << m.P[i*3] << " " << m.P[i*3+1] << " " << m.P[i*3+2]
       << std::setprecision(3) << " " << m.Col[i*3] << " " << m.Col[i*3+1] << " " << m.Col[i*3+2] << "\n";
   }
-  for (size_t i = 0; i < m.T.size(); i += 3)
-    f << "f " << (m.T[i]+1) << " " << (m.T[i+1]+1) << " " << (m.T[i+2]+1) << "\n";
+  for (int i = 0; i < m.nv; i++) {
+    f << std::setprecision(4) << "vn " << norm[i*3] << " " << norm[i*3+1] << " " << norm[i*3+2] << "\n";
+  }
+
+  // Group triangles by material and emit box-triplanar UVs
+  size_t nTris = m.T.size() / 3;
+  std::vector<std::vector<size_t>> buckets(mats.size());
+  for (size_t t = 0; t < nTris; t++) {
+    int mi = (t < m.triMat.size() && m.triMat[t] >= 0 && m.triMat[t] < (int)mats.size()) ? m.triMat[t] : 0;
+    buckets[mi].push_back(t);
+  }
+  size_t vtIdx = 1;
+  for (size_t mi = 0; mi < mats.size(); mi++) {
+    if (buckets[mi].empty()) continue;
+    float tile = mats[mi].decTile;
+    for (size_t t : buckets[mi]) {
+      uint32_t i0 = m.T[t*3], i1 = m.T[t*3+1], i2 = m.T[t*3+2];
+      Vec3 va{m.P[i0*3], m.P[i0*3+1], m.P[i0*3+2]};
+      Vec3 vb{m.P[i1*3], m.P[i1*3+1], m.P[i1*3+2]};
+      Vec3 vc{m.P[i2*3], m.P[i2*3+1], m.P[i2*3+2]};
+      Vec3 fn = vNorm(vCross(vb - va, vc - va));
+      float u0, v0, u1, v1, u2, v2;
+      boxProjectUv(va, fn, tile, u0, v0);
+      boxProjectUv(vb, fn, tile, u1, v1);
+      boxProjectUv(vc, fn, tile, u2, v2);
+      f << std::setprecision(4) << "vt " << u0 << " " << v0 << "\nvt " << u1 << " " << v1 << "\nvt " << u2 << " " << v2 << "\n";
+    }
+    f << "usemtl " << mats[mi].name << "\n";
+    for (size_t t : buckets[mi]) {
+      uint32_t i0 = m.T[t*3] + 1, i1 = m.T[t*3+1] + 1, i2 = m.T[t*3+2] + 1;
+      f << "f " << i0 << "/" << vtIdx << "/" << i0 << " "
+        << i1 << "/" << (vtIdx + 1) << "/" << i1 << " "
+        << i2 << "/" << (vtIdx + 2) << "/" << i2 << "\n";
+      vtIdx += 3;
+    }
+  }
   return true;
 }
 
@@ -687,50 +914,197 @@ bool exportStlFile(const MeshData& m, const std::string& path) {
 
 bool exportGlbFile(const MeshData& m, const std::string& path) {
   if (m.nv == 0 || m.T.empty()) return false;
-  std::vector<float> norm(m.nv * 3, 0.0f);
+  std::vector<float> smoothNorm(m.nv * 3, 0.0f);
   for (size_t i = 0; i < m.T.size(); i += 3) {
     uint32_t a = m.T[i]*3, b = m.T[i+1]*3, c = m.T[i+2]*3;
     Vec3 va{m.P[a],m.P[a+1],m.P[a+2]}, vb{m.P[b],m.P[b+1],m.P[b+2]}, vc{m.P[c],m.P[c+1],m.P[c+2]};
     Vec3 n = vCross(vb - va, vc - va);
-    for (uint32_t k : {a,b,c}) { norm[k]+=n.x; norm[k+1]+=n.y; norm[k+2]+=n.z; }
+    for (uint32_t k : {a,b,c}) { smoothNorm[k]+=n.x; smoothNorm[k+1]+=n.y; smoothNorm[k+2]+=n.z; }
   }
   for (int i = 0; i < m.nv; i++) {
-    Vec3 n = vNorm({norm[i*3], norm[i*3+1], norm[i*3+2]});
-    norm[i*3]=n.x; norm[i*3+1]=n.y; norm[i*3+2]=n.z;
-  }
-  std::vector<float> linCol(m.nv * 3);
-  for (int i = 0; i < m.nv * 3; i++) linCol[i] = std::pow(clampf(m.Col[i]), 2.2f);
-
-  float minP[3] = {1e9f,1e9f,1e9f}, maxP[3] = {-1e9f,-1e9f,-1e9f};
-  for (int i = 0; i < m.nv; i++) for (int a = 0; a < 3; a++) {
-    minP[a] = std::min(minP[a], m.P[i*3+a]);
-    maxP[a] = std::max(maxP[a], m.P[i*3+a]);
+    Vec3 n = vNorm({smoothNorm[i*3], smoothNorm[i*3+1], smoothNorm[i*3+2]});
+    smoothNorm[i*3]=n.x; smoothNorm[i*3+1]=n.y; smoothNorm[i*3+2]=n.z;
   }
 
-  uint32_t posBytes = (uint32_t)(m.P.size() * 4);
-  uint32_t nrmBytes = (uint32_t)(norm.size() * 4);
-  uint32_t colBytes = (uint32_t)(linCol.size() * 4);
-  uint32_t idxBytes = (uint32_t)(m.T.size() * 4);
-  uint32_t binLen = posBytes + nrmBytes + colBytes + idxBytes;
-  uint32_t binPad = (4 - (binLen % 4)) % 4;
-  uint32_t totalBin = binLen + binPad;
+  std::vector<ExportMaterial> mats = m.mats;
+  if (mats.empty()) {
+    ExportMaterial def;
+    def.name = "BlendRayPBR";
+    def.metallic = 0.1f;
+    def.roughness = 0.4f;
+    mats.push_back(def);
+  }
+
+  size_t nTris = m.T.size() / 3;
+  std::vector<std::vector<size_t>> buckets(mats.size());
+  for (size_t t = 0; t < nTris; t++) {
+    int mi = (t < m.triMat.size() && m.triMat[t] >= 0 && m.triMat[t] < (int)mats.size()) ? m.triMat[t] : 0;
+    buckets[mi].push_back(t);
+  }
+
+  // Binary buffer accumulator (4-byte aligned chunks)
+  std::vector<uint8_t> bin;
+  struct BvDef { uint32_t offset, len, target; };
+  struct AccDef { int bv; int compType; uint32_t count; std::string type; bool hasMinMax; float minP[3], maxP[3]; };
+  struct PrimDef { int accPos, accNrm, accUv, accCol, accIdx, matIdx; };
+  struct ImgDef { int bv; std::string mime; };
+  std::vector<BvDef> bvs;
+  std::vector<AccDef> accs;
+  std::vector<PrimDef> prims;
+  std::vector<ImgDef> imgs;
+  std::vector<int> matToTexIdx(mats.size(), -1);
+
+  auto appendBin = [&](const void* data, uint32_t len, uint32_t target) -> int {
+    while (bin.size() % 4 != 0) bin.push_back(0);
+    uint32_t off = (uint32_t)bin.size();
+    const auto* p = static_cast<const uint8_t*>(data);
+    bin.insert(bin.end(), p, p + len);
+    int id = (int)bvs.size();
+    bvs.push_back({off, len, target});
+    return id;
+  };
+
+  // Embed unique textures inside GLB binary buffer
+  for (size_t mi = 0; mi < mats.size(); mi++) {
+    if (buckets[mi].empty() || mats[mi].texBytes.empty()) continue;
+    int bv = appendBin(mats[mi].texBytes.data(), (uint32_t)mats[mi].texBytes.size(), 0);
+    int imgId = (int)imgs.size();
+    imgs.push_back({bv, mats[mi].texMime});
+    matToTexIdx[mi] = imgId;
+  }
+
+  // Build one glTF primitive per non-empty material bucket
+  for (size_t mi = 0; mi < mats.size(); mi++) {
+    if (buckets[mi].empty()) continue;
+    const auto& mat = mats[mi];
+    bool hasTex = (matToTexIdx[mi] >= 0);
+    float tile = mat.decTile;
+
+    std::vector<float> pPos, pNrm, pUv, pCol;
+    std::vector<uint32_t> pIdx;
+    pPos.reserve(buckets[mi].size() * 9);
+    pNrm.reserve(buckets[mi].size() * 9);
+    pUv.reserve(buckets[mi].size() * 6);
+    pCol.reserve(buckets[mi].size() * 9);
+    pIdx.reserve(buckets[mi].size() * 3);
+
+    float minP[3] = {1e9f,1e9f,1e9f}, maxP[3] = {-1e9f,-1e9f,-1e9f};
+    uint32_t vCur = 0;
+    for (size_t t : buckets[mi]) {
+      uint32_t triI[3] = {m.T[t*3], m.T[t*3+1], m.T[t*3+2]};
+      Vec3 va{m.P[triI[0]*3], m.P[triI[0]*3+1], m.P[triI[0]*3+2]};
+      Vec3 vb{m.P[triI[1]*3], m.P[triI[1]*3+1], m.P[triI[1]*3+2]};
+      Vec3 vc{m.P[triI[2]*3], m.P[triI[2]*3+1], m.P[triI[2]*3+2]};
+      Vec3 fn = vNorm(vCross(vb - va, vc - va));
+      for (int c = 0; c < 3; c++) {
+        uint32_t vi = triI[c];
+        Vec3 vp{m.P[vi*3], m.P[vi*3+1], m.P[vi*3+2]};
+        for (int a = 0; a < 3; a++) { minP[a] = std::min(minP[a], vp[a]); maxP[a] = std::max(maxP[a], vp[a]); }
+        pPos.push_back(vp.x); pPos.push_back(vp.y); pPos.push_back(vp.z);
+        pNrm.push_back(smoothNorm[vi*3]); pNrm.push_back(smoothNorm[vi*3+1]); pNrm.push_back(smoothNorm[vi*3+2]);
+        float u, v;
+        boxProjectUv(vp, fn, tile, u, v);
+        pUv.push_back(u); pUv.push_back(1.0f - v); // glTF V=0 is top
+        if (hasTex) {
+          // Neutral white vertex color so HD baseColorTexture renders at 100% fidelity
+          pCol.push_back(1.0f); pCol.push_back(1.0f); pCol.push_back(1.0f);
+        } else {
+          pCol.push_back(std::pow(clampf(m.Col[vi*3]),     2.2f));
+          pCol.push_back(std::pow(clampf(m.Col[vi*3 + 1]), 2.2f));
+          pCol.push_back(std::pow(clampf(m.Col[vi*3 + 2]), 2.2f));
+        }
+        pIdx.push_back(vCur++);
+      }
+    }
+
+    int bvPos = appendBin(pPos.data(), (uint32_t)(pPos.size() * 4), 34962);
+    int bvNrm = appendBin(pNrm.data(), (uint32_t)(pNrm.size() * 4), 34962);
+    int bvUv  = appendBin(pUv.data(),  (uint32_t)(pUv.size()  * 4), 34962);
+    int bvCol = appendBin(pCol.data(), (uint32_t)(pCol.size() * 4), 34962);
+    int bvIdx = appendBin(pIdx.data(), (uint32_t)(pIdx.size() * 4), 34963);
+
+    int aPos = (int)accs.size(); accs.push_back({bvPos, 5126, vCur, "VEC3", true, {minP[0],minP[1],minP[2]}, {maxP[0],maxP[1],maxP[2]}});
+    int aNrm = (int)accs.size(); accs.push_back({bvNrm, 5126, vCur, "VEC3", false, {}, {}});
+    int aUv  = (int)accs.size(); accs.push_back({bvUv,  5126, vCur, "VEC2", false, {}, {}});
+    int aCol = (int)accs.size(); accs.push_back({bvCol, 5126, vCur, "VEC3", false, {}, {}});
+    int aIdx = (int)accs.size(); accs.push_back({bvIdx, 5125, (uint32_t)pIdx.size(), "SCALAR", false, {}, {}});
+    prims.push_back({aPos, aNrm, aUv, aCol, aIdx, (int)mi});
+  }
+
+  while (bin.size() % 4 != 0) bin.push_back(0);
+  uint32_t totalBin = (uint32_t)bin.size();
 
   std::ostringstream js;
-  js << "{\"asset\":{\"version\":\"2.0\",\"generator\":\"BlendRay Native\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
-     << "\"nodes\":[{\"mesh\":0,\"name\":\"BlendRayModel\"}],"
-     << "\"materials\":[{\"name\":\"BlendRayPBR\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,1,1,1],\"metallicFactor\":0.1,\"roughnessFactor\":0.4}}],"
-     << "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,\"COLOR_0\":2},\"indices\":3,\"material\":0}]}],"
-     << "\"buffers\":[{\"byteLength\":" << totalBin << "}],"
-     << "\"bufferViews\":["
-     << "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":" << posBytes << ",\"target\":34962},"
-     << "{\"buffer\":0,\"byteOffset\":" << posBytes << ",\"byteLength\":" << nrmBytes << ",\"target\":34962},"
-     << "{\"buffer\":0,\"byteOffset\":" << (posBytes+nrmBytes) << ",\"byteLength\":" << colBytes << ",\"target\":34962},"
-     << "{\"buffer\":0,\"byteOffset\":" << (posBytes+nrmBytes+colBytes) << ",\"byteLength\":" << idxBytes << ",\"target\":34963}],"
-     << "\"accessors\":["
-     << "{\"bufferView\":0,\"componentType\":5126,\"count\":" << m.nv << ",\"type\":\"VEC3\",\"min\":[" << minP[0] << "," << minP[1] << "," << minP[2] << "],\"max\":[" << maxP[0] << "," << maxP[1] << "," << maxP[2] << "]},"
-     << "{\"bufferView\":1,\"componentType\":5126,\"count\":" << m.nv << ",\"type\":\"VEC3\"},"
-     << "{\"bufferView\":2,\"componentType\":5126,\"count\":" << m.nv << ",\"type\":\"VEC3\"},"
-     << "{\"bufferView\":3,\"componentType\":5125,\"count\":" << m.T.size() << ",\"type\":\"SCALAR\"}]}";
+  js << "{\"asset\":{\"version\":\"2.0\",\"generator\":\"BlendRay Native PBR\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+     << "\"nodes\":[{\"mesh\":0,\"name\":\"BlendRayModel\"}],";
+
+  // Materials
+  js << "\"materials\":[";
+  for (size_t mi = 0; mi < mats.size(); mi++) {
+    const auto& mat = mats[mi];
+    if (mi > 0) js << ",";
+    js << "{\"name\":\"" << mat.name << "\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,1,1,1],"
+       << "\"metallicFactor\":" << mat.metallic << ",\"roughnessFactor\":" << mat.roughness;
+    if (matToTexIdx[mi] >= 0) {
+      js << ",\"baseColorTexture\":{\"index\":" << matToTexIdx[mi] << "}";
+    }
+    js << "}";
+    if (mat.emission > 0.001f) {
+      float es = std::min(mat.emission, 1.0f);
+      js << ",\"emissiveFactor\":[" << (std::pow(clampf(mat.emissiveCol.x), 2.2f) * es) << ","
+         << (std::pow(clampf(mat.emissiveCol.y), 2.2f) * es) << ","
+         << (std::pow(clampf(mat.emissiveCol.z), 2.2f) * es) << "]";
+    }
+    js << "}";
+  }
+  js << "],";
+
+  if (!imgs.empty()) {
+    js << "\"samplers\":[{\"magFilter\":9729,\"minFilter\":9987,\"wrapS\":10497,\"wrapT\":10497}],";
+    js << "\"images\":[";
+    for (size_t i = 0; i < imgs.size(); i++) {
+      if (i > 0) js << ",";
+      js << "{\"bufferView\":" << imgs[i].bv << ",\"mimeType\":\"" << imgs[i].mime << "\"}";
+    }
+    js << "],\"textures\":[";
+    for (size_t i = 0; i < imgs.size(); i++) {
+      if (i > 0) js << ",";
+      js << "{\"sampler\":0,\"source\":" << i << "}";
+    }
+    js << "],";
+  }
+
+  // Mesh primitives
+  js << "\"meshes\":[{\"primitives\":[";
+  for (size_t i = 0; i < prims.size(); i++) {
+    const auto& pr = prims[i];
+    if (i > 0) js << ",";
+    js << "{\"attributes\":{\"POSITION\":" << pr.accPos << ",\"NORMAL\":" << pr.accNrm
+       << ",\"TEXCOORD_0\":" << pr.accUv << ",\"COLOR_0\":" << pr.accCol
+       << "},\"indices\":" << pr.accIdx << ",\"material\":" << pr.matIdx << "}";
+  }
+  js << "]}],";
+
+  js << "\"buffers\":[{\"byteLength\":" << totalBin << "}],\"bufferViews\":[";
+  for (size_t i = 0; i < bvs.size(); i++) {
+    if (i > 0) js << ",";
+    js << "{\"buffer\":0,\"byteOffset\":" << bvs[i].offset << ",\"byteLength\":" << bvs[i].len;
+    if (bvs[i].target != 0) js << ",\"target\":" << bvs[i].target;
+    js << "}";
+  }
+  js << "],\"accessors\":[";
+  for (size_t i = 0; i < accs.size(); i++) {
+    const auto& ac = accs[i];
+    if (i > 0) js << ",";
+    js << "{\"bufferView\":" << ac.bv << ",\"componentType\":" << ac.compType
+       << ",\"count\":" << ac.count << ",\"type\":\"" << ac.type << "\"";
+    if (ac.hasMinMax) {
+      js << ",\"min\":[" << ac.minP[0] << "," << ac.minP[1] << "," << ac.minP[2] << "]"
+         << ",\"max\":[" << ac.maxP[0] << "," << ac.maxP[1] << "," << ac.maxP[2] << "]";
+    }
+    js << "}";
+  }
+  js << "]}";
 
   std::string jsonStr = js.str();
   while (jsonStr.size() % 4 != 0) jsonStr.push_back(' ');
@@ -746,12 +1120,7 @@ bool exportGlbFile(const MeshData& m, const std::string& path) {
   f.write((char*)jHdr, 8);
   f.write(jsonStr.data(), totalJson);
   f.write((char*)bHdr, 8);
-  f.write((char*)m.P.data(), posBytes);
-  f.write((char*)norm.data(), nrmBytes);
-  f.write((char*)linCol.data(), colBytes);
-  f.write((char*)m.T.data(), idxBytes);
-  char z[4] = {0,0,0,0};
-  if (binPad) f.write(z, binPad);
+  f.write((const char*)bin.data(), totalBin);
   return true;
 }
 

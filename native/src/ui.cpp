@@ -381,13 +381,13 @@ static void applyDecalToSelected(SceneState& state, TextureBank& texBank, Shape*
   state.statusMsg = "Applied surface graphic.";
 }
 
-static void doExportMesh(SceneState& state, int fmt) {
+static void doExportMesh(SceneState& state, const TextureBank& texBank, int fmt) {
   const char* filter = fmt == 0 ? "Wavefront OBJ (*.obj)\0*.obj\0" : (fmt == 1 ? "Binary STL (*.stl)\0*.stl\0" : "glTF Binary (*.glb)\0*.glb\0");
   const char* ext = fmt == 0 ? "obj" : (fmt == 1 ? "stl" : "glb");
   const char* def = fmt == 0 ? "blendray_model.obj" : (fmt == 1 ? "blendray_model.stl" : "blendray_model.glb");
   std::string path = openSaveDialog(filter, ext, def);
   if (path.empty()) return;
-  MeshData m = buildMeshMultiThreaded(state.ops, state.G.exportRes);
+  MeshData m = buildMeshMultiThreaded(state.ops, state.G.exportRes, &texBank);
   if (m.T.empty()) { state.statusMsg = "Export failed: empty mesh."; return; }
   bool ok = (fmt == 0) ? exportObjFile(m, path) : (fmt == 1 ? exportStlFile(m, path) : exportGlbFile(m, path));
   if (ok) {
@@ -885,7 +885,7 @@ static void drawShapeContextItems(UiContext& ui, SceneState& state, TextureBank&
   }
 }
 
-static void runConsoleCommand(SceneState& state, const std::string& cmdLine) {
+static void runConsoleCommand(SceneState& state, const TextureBank& texBank, const std::string& cmdLine) {
   std::istringstream iss(cmdLine);
   std::string cmd;
   iss >> cmd;
@@ -905,9 +905,9 @@ static void runConsoleCommand(SceneState& state, const std::string& cmdLine) {
   }
   else if (cmd == "export") {
     std::string fmt; iss >> fmt;
-    if (fmt == "obj") doExportMesh(state, 0);
-    else if (fmt == "stl") doExportMesh(state, 1);
-    else doExportMesh(state, 2);
+    if (fmt == "obj") doExportMesh(state, texBank, 0);
+    else if (fmt == "stl") doExportMesh(state, texBank, 1);
+    else doExportMesh(state, texBank, 2);
   }
   else state.statusMsg = "Commands: preset <tokamak|bug|cube|glass|arch>, res <0.25-1>, bounces <1-8>, model, render, clear, export <glb|obj|stl>";
 }
@@ -1525,9 +1525,9 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
         std::string p = openSaveDialog("PNG Image (*.png)\0*.png\0", "png", "blendray_render.png");
         if (!p.empty()) state.statusMsg = renderer.savePng(p, state.G.denoiser && !state.G.modelMode) ? ("Saved " + p) : "PNG save failed.";
       }
-      if (ImGui::MenuItem("Export GLB...")) doExportMesh(state, 2);
-      if (ImGui::MenuItem("Export OBJ...")) doExportMesh(state, 0);
-      if (ImGui::MenuItem("Export STL...")) doExportMesh(state, 1);
+      if (ImGui::MenuItem("Export GLB...")) doExportMesh(state, texBank, 2);
+      if (ImGui::MenuItem("Export OBJ...")) doExportMesh(state, texBank, 0);
+      if (ImGui::MenuItem("Export STL...")) doExportMesh(state, texBank, 1);
       ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Edit")) {
@@ -1614,7 +1614,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
     ImGui::SameLine(0, 4);
     ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.90f, 0.60f, 0.29f, 1.0f));
     ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.08f, 0.08f, 0.08f, 1.0f));
-    if (ImGui::SmallButton("Export")) doExportMesh(state, 2);
+    if (ImGui::SmallButton("Export")) doExportMesh(state, texBank, 2);
     ui.lastExportMaxX = ImGui::GetItemRectMax().x;
     ImGui::PopStyleColor(2);
     ImGui::EndMainMenuBar();
@@ -2956,9 +2956,9 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
       static const int RES_VAL[] = {64, 128, 192};
       int rIdx = state.G.exportRes == 64 ? 0 : (state.G.exportRes == 192 ? 2 : 1);
       if (ImGui::Combo("Mesh", &rIdx, RES_LBL, 3)) state.G.exportRes = RES_VAL[rIdx];
-      if (ImGui::Button("GLB", ImVec2(58, 0))) doExportMesh(state, 2); ImGui::SameLine();
-      if (ImGui::Button("OBJ", ImVec2(58, 0))) doExportMesh(state, 0); ImGui::SameLine();
-      if (ImGui::Button("STL", ImVec2(58, 0))) doExportMesh(state, 1);
+      if (ImGui::Button("GLB", ImVec2(58, 0))) doExportMesh(state, texBank, 2); ImGui::SameLine();
+      if (ImGui::Button("OBJ", ImVec2(58, 0))) doExportMesh(state, texBank, 0); ImGui::SameLine();
+      if (ImGui::Button("STL", ImVec2(58, 0))) doExportMesh(state, texBank, 1);
       if (ImGui::Button("Save Render PNG", ImVec2(-1, 0))) {
         std::string p = openSaveDialog("PNG Image (*.png)\0*.png\0", "png", "blendray_render.png");
         if (!p.empty()) state.statusMsg = renderer.savePng(p, state.G.denoiser && !state.G.modelMode, state.G.exposure, state.G.toneMapper) ? ("Saved " + p) : "PNG save failed.";
@@ -3119,7 +3119,7 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
   ImGui::SetNextItemWidth(std::min(240.0f, vpW * 0.32f));
   if (ui.fontMono) ImGui::PushFont(ui.fontMono);
   if (ImGui::InputTextWithHint("##con", "> console (preset tokamak, res 0.5)", ui.consoleBuf, sizeof(ui.consoleBuf), ImGuiInputTextFlags_EnterReturnsTrue)) {
-    runConsoleCommand(state, ui.consoleBuf);
+    runConsoleCommand(state, texBank, ui.consoleBuf);
     ui.consoleBuf[0] = '\0';
   }
   if (ui.fontMono) ImGui::PopFont();
