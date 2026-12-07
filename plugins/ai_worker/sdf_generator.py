@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+import importlib.util
 import json
 import math
 import os
@@ -327,21 +328,84 @@ def validate_and_normalize_schematic(raw_text: str) -> dict:
     return {"group_name": group_name, "shapes": clean_shapes}
 
 
-def probe_ollama(base_url: str) -> int:
+def _discover_gguf(script_dir: str, explicit_path: str = "") -> str:
+    if explicit_path and os.path.isfile(explicit_path):
+        return explicit_path
+    models_dir = os.path.join(script_dir, "models")
+    if not os.path.isdir(models_dir):
+        return ""
+    ggufs = sorted([f for f in os.listdir(models_dir) if f.lower().endswith(".gguf")])
+    for f in ggufs:
+        if f.lower().startswith("blendray-sdf"):
+            return os.path.join(models_dir, f)
+    return os.path.join(models_dir, ggufs[0]) if ggufs else ""
+
+
+def _probe_gguf(script_dir: str, explicit_path: str = "") -> str:
+    if importlib.util.find_spec("llama_cpp") is None:
+        return "GGUF:MISSING:llama-cpp-python not installed"
+    mpath = _discover_gguf(script_dir, explicit_path)
+    if not mpath:
+        return "GGUF:MISSING:No .gguf model in plugins/ai_worker/models"
+    return f"GGUF:OK:{os.path.basename(mpath)}"
+
+
+def probe_all(base_url: str, gguf_path: str = "") -> int:
+    gguf_line = _probe_gguf(os.path.dirname(os.path.abspath(__file__)), gguf_path)
+    sys.stdout.write(gguf_line + "\n")
     url = base_url.rstrip("/") + "/api/tags"
+    ollama_ok = False
     try:
         req = urllib.request.Request(url, method="GET")
         with urllib.request.urlopen(req, timeout=2.0) as resp:
             payload = json.loads(resp.read().decode("utf-8", errors="replace"))
         models = [m.get("name", "") for m in (payload.get("models") or []) if m.get("name")]
         sys.stdout.write("OLLAMA:OK:" + ",".join(models) + "\n")
-        sys.stdout.flush()
-        return 0
+        ollama_ok = True
     except Exception as exc:
         single = " ".join(str(exc).strip().splitlines())
         sys.stdout.write(f"OLLAMA:OFFLINE:{single}\n")
-        sys.stdout.flush()
-        return 2
+    sys.stdout.flush()
+    return 0 if (ollama_ok or gguf_line.startswith("GGUF:OK:")) else 2
+
+
+def call_local_gguf(gguf_path: str, user_text: str) -> str:
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    mpath = _discover_gguf(script_dir, gguf_path)
+    if not mpath:
+        fail(3, "No GGUF model found in plugins/ai_worker/models. Click 'Install Small Model (~1.1 GB)'.")
+    try:
+        from llama_cpp import Llama
+    except ImportError as exc:
+        fail(3, f"llama-cpp-python not installed ({exc}). Click 'Install Small Model (~1.1 GB)'.")
+
+    sys.stdout.write("STAGE:loading_model\n")
+    sys.stdout.flush()
+    try:
+        threads = max(2, (os.cpu_count() or 4) // 2)
+        llm = Llama(model_path=mpath, n_ctx=4096, n_threads=threads, verbose=False)
+    except Exception as exc:
+        fail(4, f"Failed to load GGUF model '{os.path.basename(mpath)}': {exc}")
+
+    sys.stdout.write("STAGE:generating\n")
+    sys.stdout.flush()
+    try:
+        res = llm.create_chat_completion(
+            messages=[
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": user_text},
+            ],
+            response_format={"type": "json_object"},
+            temperature=0.35,
+            max_tokens=2048,
+        )
+        content = (((res.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
+        if not content.strip():
+            fail(4, "Local GGUF model returned an empty response.")
+        return content
+    except Exception as exc:
+        fail(4, f"Local GGUF inference failed: {exc}")
+    return ""
 
 
 def call_ollama_chat(base_url: str, model: str, user_text: str, image_path: str = "") -> str:
@@ -393,8 +457,10 @@ def call_ollama_chat(base_url: str, model: str, user_text: str, image_path: str 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="BlendRay AI Native SDF Schematic Generator")
-    parser.add_argument("--probe", action="store_true", help="Probe Ollama availability & list pulled models")
+    parser.add_argument("--probe", action="store_true", help="Probe GGUF & Ollama availability")
     parser.add_argument("--validate-in", default="", help="Offline raw LLM JSON input file to validate/normalize")
+    parser.add_argument("--engine", default="ollama", choices=["gguf", "ollama"], help="Generation engine")
+    parser.add_argument("--gguf-path", default="", help="Explicit path to local .gguf model")
     parser.add_argument("--url", default="http://127.0.0.1:11434", help="Ollama base URL")
     parser.add_argument("--model", default="qwen2.5:7b", help="Ollama model tag")
     parser.add_argument("--prompt", default="", help="Object prompt")
@@ -404,7 +470,7 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.probe:
-        sys.exit(probe_ollama(args.url))
+        sys.exit(probe_all(args.url, args.gguf_path))
 
     if args.validate_in:
         if not args.out:
@@ -445,9 +511,12 @@ def main() -> None:
     parts.append("Return strictly valid JSON matching the schema.")
     user_msg = "\n\n".join(parts)
 
-    sys.stdout.write("STAGE:generating\n")
-    sys.stdout.flush()
-    raw_reply = call_ollama_chat(args.url, args.model.strip() or "qwen2.5:7b", user_msg, args.image.strip())
+    if args.engine == "gguf":
+        raw_reply = call_local_gguf(args.gguf_path, user_msg)
+    else:
+        sys.stdout.write("STAGE:generating\n")
+        sys.stdout.flush()
+        raw_reply = call_ollama_chat(args.url, args.model.strip() or "qwen2.5:7b", user_msg, args.image.strip())
 
     sys.stdout.write("STAGE:validating\n")
     sys.stdout.flush()

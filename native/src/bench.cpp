@@ -5,6 +5,7 @@
 #include "project.h"
 #include "mesh_asset.h"
 #include "sdf_ai_runner.h"
+#include "sdf_composer.h"
 #include "exporter.h"
 #include "ui.h"
 #include "imgui.h"
@@ -1124,7 +1125,59 @@ int runSdfGenTestCli(const std::string& exeDir) {
     return 1;
   }
 
+  // 4) Test Instant Offline Parametric Composer (0 MB model) + refinement + 100 schematics match + dataset export
+  SceneState compSt;
+  compSt.ops.clear();
+  compSt.selId = -1;
+  std::string cgName, cErr;
+  int cCount = 0;
+  if (!composeSdfFromPrompt("tall obsidian gothic chalice relic with gold spikes and glowing amethyst glass orb",
+                            compSt, false, cgName, cCount, cErr) || cCount < 6) {
+    std::fprintf(stderr, "SDF_GEN_FAIL compose gothic relic failed: %s\n", cErr.c_str());
+    cleanup();
+    return 1;
+  }
+  auto flatRelic = flattenScene(compSt.ops);
+  if (flatRelic.size() < 8) {
+    std::fprintf(stderr, "SDF_GEN_FAIL relic flattenScene too small (%d)\n", (int)flatRelic.size());
+    cleanup();
+    return 1;
+  }
+
+  // Refine existing group in place (wide glowing copper metal with halo)
+  int beforeRefCount = cCount;
+  if (!composeSdfFromPrompt("make it wide glowing copper metal with halo",
+                            compSt, true, cgName, cCount, cErr) || cCount <= beforeRefCount) {
+    std::fprintf(stderr, "SDF_GEN_FAIL refine composer failed: %s\n", cErr.c_str());
+    cleanup();
+    return 1;
+  }
+
+  // Also test octopus merchant archetype + schematic keyword match ("wooden dining table")
+  std::string ocName, tblName;
+  int ocCnt = 0, tblCnt = 0;
+  if (!composeSdfFromPrompt("purple octopus merchant with gems", compSt, false, ocName, ocCnt, cErr) || ocCnt < 6) {
+    std::fprintf(stderr, "SDF_GEN_FAIL compose octopus failed: %s\n", cErr.c_str());
+    cleanup();
+    return 1;
+  }
+  if (!composeSdfFromPrompt("wooden dining table", compSt, false, tblName, tblCnt, cErr) || tblCnt < 3) {
+    std::fprintf(stderr, "SDF_GEN_FAIL compose dining table failed: %s\n", cErr.c_str());
+    cleanup();
+    return 1;
+  }
+
+  // Export dataset JSONL (>= 100 schematics + archetypes)
+  fs::path dsPath = tmpDir / "schematics.jsonl";
+  int dsCount = 0;
+  if (!exportSchematicsDatasetJsonl(dsPath.string(), dsCount, cErr) || dsCount < 100 || !fs::exists(dsPath)) {
+    std::fprintf(stderr, "SDF_GEN_FAIL exportSchematicsDatasetJsonl failed count=%d err=%s\n", dsCount, cErr.c_str());
+    cleanup();
+    return 1;
+  }
+
   cleanup();
-  std::printf("SDF_GEN_PASS group=\"%s\" shapes=%d flat=%d\n", gName.c_str(), count, (int)flat.size());
+  std::printf("SDF_GEN_PASS group=\"%s\" shapes=%d flat=%d composed_relic=%d dataset=%d\n",
+              gName.c_str(), count, (int)flat.size(), cCount, dsCount);
   return 0;
 }

@@ -3,7 +3,10 @@
 BlendRay keeps its C++ engine lightweight and isolated from Python/ML runtimes. To enable **AI Image-to-3D (Beta)** inside BlendRay, set up an isolated Python `.venv` in this directory.
 
 ## Backends Supported
-0. **AI SDF Generator (Ollama)** (`sdf_generator.py`, stdlib-only) — text or vision-image prompt generation of native editable BlendRay SDF groups (`ollama pull qwen2.5:7b` for text or `ollama pull qwen2.5vl:7b` for image+text).
+0. **AI SDF Generator** (`sdf_composer.cpp` + `sdf_generator.py`):
+   - **Instant Composer (Offline, 0 MB, <5 ms)** — parametric prompt-to-SDF composer built into C++.
+   - **Small Model (1.5B GGUF, no Ollama required)** — click **Install Small Model (~1.1 GB)** or run `.\setup_local_llm.ps1` (`llama-cpp-python` + `Qwen2.5-1.5B-Instruct`). Supports dropping any custom `blendray-sdf*.gguf` into `plugins/ai_worker/models/` (train pairs exported via `BlendRay.exe --export-schematics-dataset base.jsonl` + `python augment_dataset.py --in base.jsonl --out train.jsonl`).
+   - **Local Ollama** (`--engine ollama`) — text or vision-image prompts via `ollama pull qwen2.5:7b` / `qwen2.5vl:7b`.
 1. **Local: TripoSR** (`--backend triposr`) — fast draft generation with **Taubin volume-preserving mesh smoothing**, small-sprite pre-upscaling, and optional UV texture baking (`xatlas` + `moderngl` when available). Quality presets: `Fast (192)`, `Balanced (256)`, `High (320)`.
 2. **Local: Hunyuan3D-2mini** (`--backend hunyuan3d`) — higher-detail local 3D diffusion (`tencent/Hunyuan3D-2mini`). Install add-on via **Install Hunyuan3D Add-on** in UI or `.\setup_hunyuan.ps1` (~6–8 GB VRAM recommended for GPU; CPU works slowly).
 3. **Cloud: Tripo3D API** (`--backend cloud_tripo`) — production-grade textured `.glb` in ~15–30s. Set `TRIPO_API_KEY` environment variable or enter key in UI (never saved to `.blendray` files).

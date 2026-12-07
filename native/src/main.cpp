@@ -8,6 +8,7 @@
 #include "exporter.h"
 #include "project.h"
 #include "bench.h"
+#include "sdf_composer.h"
 #include "ui.h"
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
@@ -51,6 +52,16 @@ int main(int argc, char** argv) {
     }
     if (std::strcmp(argv[i], "--test-sdf-gen") == 0) {
       return runSdfGenTestCli(getExeDir());
+    }
+    if (std::strcmp(argv[i], "--export-schematics-dataset") == 0 && i + 1 < argc) {
+      int cnt = 0;
+      std::string err;
+      if (!exportSchematicsDatasetJsonl(argv[i + 1], cnt, err)) {
+        std::fprintf(stderr, "Export failed: %s\n", err.c_str());
+        return 1;
+      }
+      std::printf("EXPORTED_SCHEMATICS_DATASET count=%d path=%s\n", cnt, argv[i + 1]);
+      return 0;
     }
   }
 

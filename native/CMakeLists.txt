@@ -61,6 +61,7 @@ add_executable(BlendRay
   src/mesh_asset.cpp
   src/ai_worker_runner.cpp
   src/sdf_ai_runner.cpp
+  src/sdf_composer.cpp
   src/schematics.cpp
   src/project.cpp
   src/bench.cpp

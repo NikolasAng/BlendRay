@@ -374,6 +374,11 @@ void SdfAiRunner::detectEnvironment(const std::string& exeDir, const std::string
   }
 
   if (e.scriptFound) {
+    fs::path llmPs1 = fs::path(e.scriptDir) / "setup_local_llm.ps1";
+    if (fs::exists(llmPs1, ec)) {
+      e.llmSetupFound = true;
+      e.llmSetupPath = fs::weakly_canonical(llmPs1, ec).string();
+    }
     fs::path venvPy = fs::path(e.scriptDir) / ".venv" / "Scripts" / "python.exe";
     if (fs::exists(venvPy, ec)) {
       e.pythonFound = true;
@@ -388,37 +393,52 @@ void SdfAiRunner::detectEnvironment(const std::string& exeDir, const std::string
 
     if (e.pythonFound) {
       std::string out;
-      if (runProbeProcess(e.pythonExePath, e.scriptPath, e.scriptDir, ollamaUrl, out)) {
-        if (size_t okPos = out.find("OLLAMA:OK:"); okPos != std::string::npos) {
-          e.ollamaOnline = true;
-          size_t start = okPos + 10;
-          size_t eol = out.find_first_of("\r\n", start);
-          std::string listStr = out.substr(start, eol == std::string::npos ? std::string::npos : eol - start);
-          std::stringstream ss(listStr);
-          std::string item;
-          while (std::getline(ss, item, ',')) {
-            if (!item.empty()) e.models.push_back(item);
-          }
-          e.statusNote = e.models.empty()
-            ? "Ollama online, no models pulled yet (run: ollama pull qwen2.5:7b)."
-            : ("Ollama Online (" + std::to_string(e.models.size()) + " model(s))");
-        } else if (size_t offPos = out.find("OLLAMA:OFFLINE:"); offPos != std::string::npos) {
-          e.ollamaOnline = false;
-          size_t start = offPos + 15;
-          size_t eol = out.find_first_of("\r\n", start);
-          std::string reason = out.substr(start, eol == std::string::npos ? std::string::npos : eol - start);
-          e.statusNote = "Ollama Offline (" + reason + ")";
-        } else {
-          e.statusNote = "Ollama probe returned unexpected output.";
-        }
+      runProbeProcess(e.pythonExePath, e.scriptPath, e.scriptDir, ollamaUrl, out);
+      if (size_t gOk = out.find("GGUF:OK:"); gOk != std::string::npos) {
+        e.ggufReady = true;
+        size_t s = gOk + 8;
+        size_t eol = out.find_first_of("\r\n", s);
+        e.ggufModelName = out.substr(s, eol == std::string::npos ? std::string::npos : eol - s);
+        e.ggufModelPath = (fs::path(e.scriptDir) / "models" / e.ggufModelName).string();
+        e.ggufNote = "Ready (" + e.ggufModelName + ")";
+      } else if (size_t gMiss = out.find("GGUF:MISSING:"); gMiss != std::string::npos) {
+        e.ggufReady = false;
+        size_t s = gMiss + 13;
+        size_t eol = out.find_first_of("\r\n", s);
+        e.ggufNote = out.substr(s, eol == std::string::npos ? std::string::npos : eol - s);
       } else {
-        e.statusNote = "Ollama probe timed out.";
+        e.ggufNote = "GGUF probe timed out.";
+      }
+
+      if (size_t okPos = out.find("OLLAMA:OK:"); okPos != std::string::npos) {
+        e.ollamaOnline = true;
+        size_t start = okPos + 10;
+        size_t eol = out.find_first_of("\r\n", start);
+        std::string listStr = out.substr(start, eol == std::string::npos ? std::string::npos : eol - start);
+        std::stringstream ss(listStr);
+        std::string item;
+        while (std::getline(ss, item, ',')) {
+          if (!item.empty()) e.models.push_back(item);
+        }
+        e.statusNote = e.models.empty()
+          ? "Ollama online, no models pulled yet (run: ollama pull qwen2.5:7b)."
+          : ("Ollama Online (" + std::to_string(e.models.size()) + " model(s))");
+      } else if (size_t offPos = out.find("OLLAMA:OFFLINE:"); offPos != std::string::npos) {
+        e.ollamaOnline = false;
+        size_t start = offPos + 15;
+        size_t eol = out.find_first_of("\r\n", start);
+        std::string reason = out.substr(start, eol == std::string::npos ? std::string::npos : eol - start);
+        e.statusNote = "Ollama Offline (" + reason + ")";
+      } else if (e.statusNote.empty()) {
+        e.statusNote = "Ollama Offline";
       }
     } else {
       e.statusNote = "Python interpreter not found on PATH.";
+      e.ggufNote = "Python interpreter not found.";
     }
   } else {
     e.statusNote = "plugins/ai_worker/sdf_generator.py not found.";
+    e.ggufNote = "sdf_generator.py not found.";
   }
 
   m_env = std::move(e);
@@ -439,42 +459,29 @@ std::string SdfAiRunner::lastError() const {
   return m_lastError;
 }
 
-bool SdfAiRunner::startGeneration(const std::string& ollamaUrl,
-                                  const std::string& modelName,
-                                  const std::string& prompt,
-                                  const std::string& imagePath,
-                                  const std::string& refineJsonPath,
-                                  const std::string& outJsonPath) {
+bool SdfAiRunner::launchAsync(const std::string& cmd,
+                              const std::string& workDir,
+                              const std::string& initialStatus,
+                              bool isSetup,
+                              const std::string& expectedOutFile) {
   if (m_running.load()) return false;
-  if (!m_env.scriptFound || !m_env.pythonFound) {
-    std::lock_guard<std::mutex> lk(m_mtx);
-    m_lastError = m_env.statusNote.empty() ? "SDF AI generator script or Python not found." : m_env.statusNote;
-    return false;
-  }
   if (m_thread.joinable()) m_thread.join();
 
   m_cancelRequested.store(false);
   m_running.store(true);
+  m_runningSetup.store(isSetup);
   m_startMs = steadyNowMs();
   {
     std::lock_guard<std::mutex> lk(m_mtx);
-    m_status = "Connecting to Ollama...";
+    m_status = initialStatus;
     m_lastError.clear();
     m_completedJson.clear();
     m_finishedPending = false;
     m_finishedOk = false;
+    m_lastWasSetup = isSetup;
   }
 
-  std::string cmd = quoteArg(m_env.pythonExePath) + " " + quoteArg(m_env.scriptPath) +
-                    " --url " + quoteArg(ollamaUrl) +
-                    " --model " + quoteArg(modelName) +
-                    " --prompt " + quoteArg(prompt) +
-                    " --out " + quoteArg(outJsonPath);
-  if (!imagePath.empty()) cmd += " --image " + quoteArg(imagePath);
-  if (!refineJsonPath.empty()) cmd += " --refine-json " + quoteArg(refineJsonPath);
-  std::string workDir = m_env.scriptDir;
-
-  m_thread = std::thread([this, cmd, workDir, outJsonPath]() {
+  m_thread = std::thread([this, cmd, workDir, isSetup, expectedOutFile]() {
     SECURITY_ATTRIBUTES sa{};
     sa.nLength = sizeof(sa);
     sa.bInheritHandle = TRUE;
@@ -491,6 +498,7 @@ bool SdfAiRunner::startGeneration(const std::string& ollamaUrl,
       m_status = "Failed";
       m_finishedOk = false;
       m_finishedPending = true;
+      m_runningSetup.store(false);
       m_running.store(false);
       return;
     }
@@ -526,10 +534,11 @@ bool SdfAiRunner::startGeneration(const std::string& ollamaUrl,
       CloseHandle(outRead);
       CloseHandle(errRead);
       std::lock_guard<std::mutex> lk(m_mtx);
-      m_lastError = "Failed to launch SDF generator Python process.";
+      m_lastError = isSetup ? "Failed to launch PowerShell setup process." : "Failed to launch SDF generator Python process.";
       m_status = "Failed";
       m_finishedOk = false;
       m_finishedPending = true;
+      m_runningSetup.store(false);
       m_running.store(false);
       return;
     }
@@ -566,9 +575,14 @@ bool SdfAiRunner::startGeneration(const std::string& ollamaUrl,
         size_t eol = outAcc.find_first_of("\r\n", stPos);
         std::string stage = outAcc.substr(stPos + 6, eol == std::string::npos ? std::string::npos : eol - (stPos + 6));
         std::lock_guard<std::mutex> lk(m_mtx);
-        if (stage == "connecting") m_status = "Connecting to Ollama...";
+        if (stage == "connecting") m_status = "Connecting to model...";
+        else if (stage == "loading_model") m_status = "Loading 1.5B GGUF model...";
         else if (stage == "generating") m_status = "Generating SDF schematic...";
         else if (stage == "validating") m_status = "Validating SDF geometry...";
+        else if (stage == "venv") m_status = "Creating Python .venv...";
+        else if (stage == "deps") m_status = "Installing llama-cpp-python (1/3)...";
+        else if (stage == "model") m_status = "Downloading Qwen2.5-1.5B GGUF (2/3)...";
+        else if (stage == "verify") m_status = "Verifying GGUF model (3/3)...";
       }
 
       if (m_cancelRequested.load()) {
@@ -600,30 +614,76 @@ bool SdfAiRunner::startGeneration(const std::string& ollamaUrl,
     std::lock_guard<std::mutex> lk(m_mtx);
     if (m_cancelRequested.load()) {
       m_status = "Cancelled";
-      m_lastError = "SDF generation cancelled by user.";
+      m_lastError = isSetup ? "Model setup cancelled." : "SDF generation cancelled by user.";
       m_finishedOk = false;
-    } else if (exitCode == 0 && fs::exists(outJsonPath)) {
-      m_status = "Complete";
-      m_completedJson = outJsonPath;
+    } else if (exitCode == 0 && (isSetup || (!expectedOutFile.empty() && fs::exists(expectedOutFile)))) {
+      m_status = isSetup ? "Setup Complete" : "Complete";
+      m_completedJson = isSetup ? "" : expectedOutFile;
       m_finishedOk = true;
     } else {
-      while (!errAcc.empty() && (errAcc.back() == '\r' || errAcc.back() == '\n' || errAcc.back() == ' ')) errAcc.pop_back();
-      size_t errPos = errAcc.rfind("ERROR:");
-      if (errPos != std::string::npos) errAcc = errAcc.substr(errPos);
-      else if (errAcc.size() > 260) errAcc = errAcc.substr(errAcc.size() - 260);
-      if (errAcc.size() > 280) {
-        errAcc.resize(277);
-        errAcc += "...";
-      }
-      m_lastError = errAcc.empty() ? ("SDF generator exited with code " + std::to_string(exitCode)) : errAcc;
+      auto extractErr = [](std::string src) {
+        while (!src.empty() && (src.back() == '\r' || src.back() == '\n' || src.back() == ' ')) src.pop_back();
+        size_t errPos = src.rfind("ERROR:");
+        if (errPos != std::string::npos) src = src.substr(errPos);
+        else if (src.size() > 260) src = src.substr(src.size() - 260);
+        if (src.size() > 280) {
+          src.resize(277);
+          src += "...";
+        }
+        return src;
+      };
+      std::string msg = extractErr(errAcc);
+      if (msg.empty() && isSetup) msg = extractErr(outAcc);
+      m_lastError = msg.empty()
+        ? ((isSetup ? "Setup exited with code " : "SDF generator exited with code ") + std::to_string(exitCode))
+        : msg;
       m_status = "Failed";
       m_finishedOk = false;
     }
     m_finishedPending = true;
+    m_runningSetup.store(false);
     m_running.store(false);
   });
 
   return true;
+}
+
+bool SdfAiRunner::startGeneration(const std::string& engine,
+                                  const std::string& ollamaUrl,
+                                  const std::string& modelName,
+                                  const std::string& prompt,
+                                  const std::string& imagePath,
+                                  const std::string& refineJsonPath,
+                                  const std::string& outJsonPath) {
+  if (m_running.load()) return false;
+  if (!m_env.scriptFound || !m_env.pythonFound) {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    m_lastError = m_env.statusNote.empty() ? "SDF AI generator script or Python not found." : m_env.statusNote;
+    return false;
+  }
+  std::string cmd = quoteArg(m_env.pythonExePath) + " " + quoteArg(m_env.scriptPath) +
+                    " --engine " + quoteArg(engine) +
+                    " --url " + quoteArg(ollamaUrl) +
+                    " --model " + quoteArg(modelName) +
+                    " --prompt " + quoteArg(prompt) +
+                    " --out " + quoteArg(outJsonPath);
+  if (engine == "gguf" && !m_env.ggufModelPath.empty()) cmd += " --gguf-path " + quoteArg(m_env.ggufModelPath);
+  if (!imagePath.empty()) cmd += " --image " + quoteArg(imagePath);
+  if (!refineJsonPath.empty()) cmd += " --refine-json " + quoteArg(refineJsonPath);
+  return launchAsync(cmd, m_env.scriptDir,
+                     engine == "gguf" ? "Loading 1.5B GGUF model..." : "Connecting to Ollama...",
+                     false, outJsonPath);
+}
+
+bool SdfAiRunner::startLocalLlmSetup() {
+  if (m_running.load()) return false;
+  if (!m_env.scriptFound || !m_env.llmSetupFound) {
+    std::lock_guard<std::mutex> lk(m_mtx);
+    m_lastError = "Setup script not found at plugins/ai_worker/setup_local_llm.ps1.";
+    return false;
+  }
+  std::string cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File " + quoteArg(m_env.llmSetupPath);
+  return launchAsync(cmd, m_env.scriptDir, "Installing small local GGUF model...", true, "");
 }
 
 void SdfAiRunner::cancel() {
@@ -638,11 +698,12 @@ void SdfAiRunner::shutdown() {
   if (m_thread.joinable()) m_thread.join();
 }
 
-bool SdfAiRunner::pollCompletion(std::string& outJsonPath, std::string& outErr) {
+bool SdfAiRunner::pollCompletion(std::string& outJsonPath, std::string& outErr, bool* outWasSetup) {
   if (m_running.load()) return false;
   std::lock_guard<std::mutex> lk(m_mtx);
   if (!m_finishedPending) return false;
   m_finishedPending = false;
+  if (outWasSetup) *outWasSetup = m_lastWasSetup;
   if (m_finishedOk) {
     outJsonPath = m_completedJson;
     outErr.clear();

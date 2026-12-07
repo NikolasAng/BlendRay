@@ -3,6 +3,7 @@
 #include "project.h"
 #include "schematics.h"
 #include "mesh_asset.h"
+#include "sdf_composer.h"
 #include "imgui.h"
 #include <cstdio>
 #include <cstring>
@@ -1166,9 +1167,15 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
 
   {
     std::string doneJson, doneErr;
-    if (ui.sdfAi.pollCompletion(doneJson, doneErr)) {
+    bool wasSetup = false;
+    if (ui.sdfAi.pollCompletion(doneJson, doneErr, &wasSetup)) {
       if (!doneErr.empty()) {
         state.statusMsg = doneErr;
+      } else if (wasSetup) {
+        ui.sdfAi.detectEnvironment(ui.exeDir, ui.sdfOllamaUrl);
+        state.statusMsg = ui.sdfAi.env().ggufReady
+          ? ("Small GGUF model ready: " + ui.sdfAi.env().ggufModelName)
+          : ("Setup finished: " + ui.sdfAi.env().ggufNote);
       } else if (!doneJson.empty()) {
         std::string gName, impErr;
         int count = 0;
@@ -1682,71 +1689,114 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
     }
 
     ImGui::Separator();
-    if (ImGui::CollapsingHeader("AI SDF Generator (Ollama)")) {
+    if (ImGui::CollapsingHeader("AI SDF Generator")) {
       const SdfOllamaEnv& senv = ui.sdfAi.env();
+      const char* engNames[] = {
+        "Instant Composer (Offline)",
+        "Small Model (1.5B GGUF)",
+        "Local Ollama"
+      };
+      ImGui::Combo("Engine##sdf_eng", &ui.sdfEngineIdx, engNames, 3);
+      bool isInstant = (ui.sdfEngineIdx == 0);
+      bool isGguf = (ui.sdfEngineIdx == 1);
+      bool isOllama = (ui.sdfEngineIdx == 2);
       bool sScriptReady = senv.scriptFound && senv.pythonFound;
-      if (ImGui::SmallButton("Refresh##sdf_ref")) {
-        ui.sdfAi.detectEnvironment(ui.exeDir, ui.sdfOllamaUrl);
-        if (!ui.sdfAi.env().models.empty()) {
-          ui.sdfModelIdx = 0;
-          std::snprintf(ui.sdfModel, sizeof(ui.sdfModel), "%s", ui.sdfAi.env().models[0].c_str());
+
+      if (!isInstant) {
+        if (ImGui::SmallButton("Refresh##sdf_ref")) {
+          ui.sdfAi.detectEnvironment(ui.exeDir, ui.sdfOllamaUrl);
+          if (!ui.sdfAi.env().models.empty()) {
+            ui.sdfModelIdx = 0;
+            std::snprintf(ui.sdfModel, sizeof(ui.sdfModel), "%s", ui.sdfAi.env().models[0].c_str());
+          }
         }
-      }
-      if (senv.ollamaOnline) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.40f, 0.85f, 0.45f, 1.0f));
-        ImGui::TextWrapped("%s", senv.statusNote.c_str());
-        ImGui::PopStyleColor();
-      } else {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.65f, 0.30f, 1.0f));
-        ImGui::TextWrapped("%s", senv.statusNote.empty() ? "Ollama Offline" : senv.statusNote.c_str());
-        ImGui::PopStyleColor();
-        ImGui::TextWrapped("Install Ollama (ollama.com), then run:\nollama pull qwen2.5:7b");
       }
 
-      ImGui::InputText("URL##sdf_url", ui.sdfOllamaUrl, sizeof(ui.sdfOllamaUrl));
-      if (!senv.models.empty()) {
-        if (ui.sdfModelIdx >= (int)senv.models.size()) ui.sdfModelIdx = 0;
-        const char* curNm = senv.models[ui.sdfModelIdx].c_str();
-        if (ImGui::BeginCombo("Model##sdf_mod_cb", curNm)) {
-          for (int mi = 0; mi < (int)senv.models.size(); mi++) {
-            bool sel = (mi == ui.sdfModelIdx);
-            if (ImGui::Selectable(senv.models[mi].c_str(), sel)) {
-              ui.sdfModelIdx = mi;
-              std::snprintf(ui.sdfModel, sizeof(ui.sdfModel), "%s", senv.models[mi].c_str());
+      if (isInstant) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.40f, 0.85f, 0.45f, 1.0f));
+        ImGui::TextWrapped("Ready (0 MB, <5 ms offline parametric SDF composer)");
+        ImGui::PopStyleColor();
+      } else if (isGguf) {
+        if (senv.ggufReady) {
+          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.40f, 0.85f, 0.45f, 1.0f));
+          ImGui::TextWrapped("%s", senv.ggufNote.c_str());
+          ImGui::PopStyleColor();
+        } else {
+          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.65f, 0.30f, 1.0f));
+          ImGui::TextWrapped("%s", senv.ggufNote.empty() ? "Small 1.5B GGUF model not installed" : senv.ggufNote.c_str());
+          ImGui::PopStyleColor();
+          ImGui::TextWrapped("Standalone Qwen2.5-1.5B GGUF (~1.1 GB, no Ollama needed).");
+          if (!ui.sdfAi.isRunning()) {
+            if (!sScriptReady || !senv.llmSetupFound) ImGui::BeginDisabled();
+            if (ImGui::Button("Install Small Model (~1.1 GB)##sdf_gguf_inst", ImVec2(-1, 0))) {
+              ui.sdfAi.startLocalLlmSetup();
             }
+            if (!sScriptReady || !senv.llmSetupFound) ImGui::EndDisabled();
           }
-          ImGui::EndCombo();
         }
       } else {
-        ImGui::InputText("Model##sdf_mod_in", ui.sdfModel, sizeof(ui.sdfModel));
+        if (senv.ollamaOnline) {
+          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.40f, 0.85f, 0.45f, 1.0f));
+          ImGui::TextWrapped("%s", senv.statusNote.c_str());
+          ImGui::PopStyleColor();
+        } else {
+          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.65f, 0.30f, 1.0f));
+          ImGui::TextWrapped("%s", senv.statusNote.empty() ? "Ollama Offline" : senv.statusNote.c_str());
+          ImGui::PopStyleColor();
+          ImGui::TextWrapped("Install Ollama (ollama.com), then run:\nollama pull qwen2.5:7b");
+        }
+        ImGui::InputText("URL##sdf_url", ui.sdfOllamaUrl, sizeof(ui.sdfOllamaUrl));
+        if (!senv.models.empty()) {
+          if (ui.sdfModelIdx >= (int)senv.models.size()) ui.sdfModelIdx = 0;
+          const char* curNm = senv.models[ui.sdfModelIdx].c_str();
+          if (ImGui::BeginCombo("Model##sdf_mod_cb", curNm)) {
+            for (int mi = 0; mi < (int)senv.models.size(); mi++) {
+              bool sel = (mi == ui.sdfModelIdx);
+              if (ImGui::Selectable(senv.models[mi].c_str(), sel)) {
+                ui.sdfModelIdx = mi;
+                std::snprintf(ui.sdfModel, sizeof(ui.sdfModel), "%s", senv.models[mi].c_str());
+              }
+            }
+            ImGui::EndCombo();
+          }
+        } else {
+          ImGui::InputText("Model##sdf_mod_in", ui.sdfModel, sizeof(ui.sdfModel));
+        }
       }
 
       ImGui::TextDisabled("Presets:");
       if (ImGui::SmallButton("Gothic Relic")) {
         std::snprintf(ui.sdfPrompt, sizeof(ui.sdfPrompt),
-          "Dark metallic gothic chalice relic with gold sculpted face stem, crown spikes, and glowing amethyst crystal orb");
+          "Dark obsidian gothic chalice relic with gold spikes and glowing amethyst glass orb");
       }
       ImGui::SameLine(0, 4);
+      if (ImGui::SmallButton("Octopus Merchant")) {
+        std::snprintf(ui.sdfPrompt, sizeof(ui.sdfPrompt),
+          "Purple stylized octopus merchant with glowing cyan gems and leather vest");
+      }
       if (ImGui::SmallButton("Sci-Fi Lamp")) {
         std::snprintf(ui.sdfPrompt, sizeof(ui.sdfPrompt),
-          "Articulated studio desk lamp with warm walnut wood base, brushed steel arms, copper shade, and glowing warm bulb");
+          "Tall walnut wood and brushed metal desk lamp with glowing warm bulb");
       }
+      ImGui::SameLine(0, 4);
       if (ImGui::SmallButton("Cute Robot")) {
         std::snprintf(ui.sdfPrompt, sizeof(ui.sdfPrompt),
-          "Stylized rounded companion robot with glossy white visor, glowing cyan eyes, antenna, and articulated arms");
+          "Smooth white robot with glowing cyan visor and halo ring");
       }
 
       ImGui::InputTextMultiline("##sdf_prompt", ui.sdfPrompt, sizeof(ui.sdfPrompt), ImVec2(-1, 64.0f * ui.uiScale));
 
-      if (ImGui::Button("Ref Image (Vision)...##sdf_img", ImVec2(-1, 0))) {
-        std::string p = openLoadDialog("Images (*.png;*.jpg;*.jpeg;*.webp;*.bmp)\0*.png;*.jpg;*.jpeg;*.webp;*.bmp\0All Files (*.*)\0*.*\0");
-        if (!p.empty()) std::snprintf(ui.sdfRefImg, sizeof(ui.sdfRefImg), "%s", p.c_str());
-      }
-      if (ui.sdfRefImg[0] != '\0') {
-        std::string fn = std::filesystem::path(ui.sdfRefImg).filename().string();
-        ImGui::TextDisabled("Img: %s", fn.c_str());
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Clear##sdf_clr")) ui.sdfRefImg[0] = '\0';
+      if (isOllama) {
+        if (ImGui::Button("Ref Image (Vision)...##sdf_img", ImVec2(-1, 0))) {
+          std::string p = openLoadDialog("Images (*.png;*.jpg;*.jpeg;*.webp;*.bmp)\0*.png;*.jpg;*.jpeg;*.webp;*.bmp\0All Files (*.*)\0*.*\0");
+          if (!p.empty()) std::snprintf(ui.sdfRefImg, sizeof(ui.sdfRefImg), "%s", p.c_str());
+        }
+        if (ui.sdfRefImg[0] != '\0') {
+          std::string fn = std::filesystem::path(ui.sdfRefImg).filename().string();
+          ImGui::TextDisabled("Img: %s", fn.c_str());
+          ImGui::SameLine();
+          if (ImGui::SmallButton("Clear##sdf_clr")) ui.sdfRefImg[0] = '\0';
+        }
       }
 
       bool hasSel = (state.selected() != nullptr);
@@ -1762,25 +1812,43 @@ void drawRayFieldUI(UiContext& ui, SceneState& state, ComputeRenderer& renderer,
           ui.sdfAi.cancel();
         }
       } else {
-        bool hasInput = (ui.sdfPrompt[0] != '\0') || (ui.sdfRefImg[0] != '\0');
-        bool canGen = sScriptReady && senv.ollamaOnline && hasInput && (ui.sdfModel[0] != '\0');
+        bool hasInput = (ui.sdfPrompt[0] != '\0') || (isOllama && ui.sdfRefImg[0] != '\0');
+        bool canGen = hasInput && (
+          isInstant ||
+          (isGguf && sScriptReady && senv.ggufReady) ||
+          (isOllama && sScriptReady && senv.ollamaOnline && ui.sdfModel[0] != '\0')
+        );
         if (!canGen) ImGui::BeginDisabled();
         if (ImGui::Button("Generate Native SDF##sdf_run", ImVec2(-1, 0))) {
-          std::error_code ec;
-          std::string baseDir = ui.exeDir.empty() ? "." : ui.exeDir;
-          std::string outDir = baseDir + "/ai_drafts";
-          std::filesystem::create_directories(outDir, ec);
-          auto ts = std::chrono::duration_cast<std::chrono::seconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
-          std::string outJson = outDir + "/sdf_" + std::to_string(ts) + ".json";
-          std::string refinePath;
-          if (ui.sdfRefineSel && hasSel) {
-            std::string tmpRef = outDir + "/sdf_refine_" + std::to_string(ts) + ".json";
-            std::string rErr;
-            if (exportSelectedGroupToSdfJson(state, tmpRef, rErr)) refinePath = tmpRef;
+          if (isInstant) {
+            std::string gName, cErr;
+            int cnt = 0;
+            if (composeSdfFromPrompt(ui.sdfPrompt, state, ui.sdfRefineSel && hasSel, gName, cnt, cErr)) {
+              char toast[160];
+              std::snprintf(toast, sizeof(toast), "%s SDF: %s (%d strokes)",
+                (ui.sdfRefineSel && hasSel) ? "Refined" : "Composed", gName.c_str(), cnt);
+              state.statusMsg = toast;
+            } else {
+              state.statusMsg = cErr;
+            }
+          } else {
+            std::error_code ec;
+            std::string baseDir = ui.exeDir.empty() ? "." : ui.exeDir;
+            std::string outDir = baseDir + "/ai_drafts";
+            std::filesystem::create_directories(outDir, ec);
+            auto ts = std::chrono::duration_cast<std::chrono::seconds>(
+              std::chrono::system_clock::now().time_since_epoch()).count();
+            std::string outJson = outDir + "/sdf_" + std::to_string(ts) + ".json";
+            std::string refinePath;
+            if (ui.sdfRefineSel && hasSel) {
+              std::string tmpRef = outDir + "/sdf_refine_" + std::to_string(ts) + ".json";
+              std::string rErr;
+              if (exportSelectedGroupToSdfJson(state, tmpRef, rErr)) refinePath = tmpRef;
+            }
+            ui.sdfPendingReplace = !refinePath.empty();
+            ui.sdfAi.startGeneration(isGguf ? "gguf" : "ollama", ui.sdfOllamaUrl, ui.sdfModel,
+                                     ui.sdfPrompt, isOllama ? ui.sdfRefImg : "", refinePath, outJson);
           }
-          ui.sdfPendingReplace = !refinePath.empty();
-          ui.sdfAi.startGeneration(ui.sdfOllamaUrl, ui.sdfModel, ui.sdfPrompt, ui.sdfRefImg, refinePath, outJson);
         }
         if (!canGen) ImGui::EndDisabled();
       }

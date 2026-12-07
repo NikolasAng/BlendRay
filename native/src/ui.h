@@ -92,6 +92,7 @@ struct UiContext {
   bool aiBakeTex = false;
   char aiApiKey[256] = {};
   SdfAiRunner sdfAi;
+  int sdfEngineIdx = 0; // 0 = Instant Composer (Offline), 1 = Small Model (1.5B GGUF), 2 = Local Ollama
   char sdfOllamaUrl[128] = "http://127.0.0.1:11434";
   char sdfModel[128] = "qwen2.5:7b";
   int sdfModelIdx = 0;

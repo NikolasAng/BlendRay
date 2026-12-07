@@ -10,11 +10,17 @@ struct SdfOllamaEnv {
   bool scriptFound = false;
   bool pythonFound = false;
   bool ollamaOnline = false;
+  bool ggufReady = false;
+  bool llmSetupFound = false;
   std::string scriptDir;
   std::string scriptPath;
   std::string pythonExePath;
+  std::string ggufModelName;
+  std::string ggufModelPath;
+  std::string llmSetupPath;
   std::vector<std::string> models;
   std::string statusNote;
+  std::string ggufNote;
 };
 
 class SdfAiRunner {
@@ -26,26 +32,36 @@ public:
   const SdfOllamaEnv& env() const { return m_env; }
 
   bool isRunning() const { return m_running.load(std::memory_order_relaxed); }
+  bool isSetupRunning() const { return m_runningSetup.load(std::memory_order_relaxed); }
   double elapsedSec() const;
   std::string statusText() const;
   std::string lastError() const;
 
-  bool startGeneration(const std::string& ollamaUrl,
+  bool startGeneration(const std::string& engine, // "gguf" or "ollama"
+                       const std::string& ollamaUrl,
                        const std::string& modelName,
                        const std::string& prompt,
                        const std::string& imagePath,
                        const std::string& refineJsonPath,
                        const std::string& outJsonPath);
+  bool startLocalLlmSetup();
   void cancel();
   void shutdown();
 
-  bool pollCompletion(std::string& outJsonPath, std::string& outErr);
+  bool pollCompletion(std::string& outJsonPath, std::string& outErr, bool* outWasSetup = nullptr);
 
 private:
+  bool launchAsync(const std::string& cmd,
+                   const std::string& workDir,
+                   const std::string& initialStatus,
+                   bool isSetup,
+                   const std::string& expectedOutFile);
+
   SdfOllamaEnv m_env;
   std::thread m_thread;
   mutable std::mutex m_mtx;
   std::atomic<bool> m_running{false};
+  std::atomic<bool> m_runningSetup{false};
   std::atomic<bool> m_cancelRequested{false};
   void* m_childProc = nullptr;
   void* m_jobObj = nullptr;
@@ -56,6 +72,7 @@ private:
   std::string m_completedJson;
   bool m_finishedPending = false;
   bool m_finishedOk = false;
+  bool m_lastWasSetup = false;
 };
 
 // Parses validated JSON from sdf_generator.py and spawns a native SHAPE_GROUP (or replaces selected group's children).
