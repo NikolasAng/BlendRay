@@ -2160,6 +2160,44 @@ def build_human_body(p):
     return shapes
 
 
+def build_exact_female_mannequin(p):
+    """Exact parametric SDF replica of Mannequin_female.obj (measured 20-slice profile)."""
+    col = p.get("c1", "#ece9e2")
+    rough = p.get("rough", 0.34)
+    coat = p.get("coat", 0.22)
+    kw = dict(roughness=rough, clearcoat=coat, sss=0.12)
+    bk = 0.048
+
+    shapes = [
+        # Featureless sculpted mannequin egg-head & slender neck (y = +0.66 .. +1.00)
+        S("Head Egg", "ellipsoid", [0.0, 0.86, 0.002], [0.081, 0.140, 0.101], col, rot=[-4, 0, 0], k=bk * 0.7, **kw),
+        S("Chin Taper", "ellipsoid", [0.0, 0.76, 0.024], [0.064, 0.075, 0.076], col, rot=[10, 0, 0], k=bk * 0.8, **kw),
+        S("Neck Column", "capsule", [0.0, 0.67, -0.012], [0.046, 0.085, 0.046], col, rot=[6, 0, 0], k=bk, **kw),
+
+        # Shoulder slope & sculpted female torso with natural S-curve (y = +0.02 .. +0.62)
+        S("Shoulders Slope", "ellipsoid", [0.0, 0.57, -0.010], [0.175, 0.062, 0.078], col, k=bk * 1.1, **kw),
+        S("Upper Torso", "ellipsoid", [0.0, 0.45, 0.012], [0.152, 0.145, 0.108], col, rot=[-5, 0, 0], k=bk * 1.1, **kw),
+        S("Bust Contour", "ellipsoid", [0.066, 0.47, 0.082], [0.072, 0.068, 0.066], col, mirror=[True, False, False], k=bk, **kw),
+        S("Slim Waist", "ellipsoid", [0.0, 0.25, -0.002], [0.112, 0.125, 0.092], col, rot=[4, 0, 0], k=bk * 1.2, **kw),
+        S("Hips & Pelvis", "ellipsoid", [0.0, 0.06, -0.006], [0.158, 0.130, 0.112], col, k=bk * 1.1, **kw),
+        S("Glutes", "ellipsoid", [0.068, 0.03, -0.062], [0.078, 0.088, 0.072], col, mirror=[True, False, False], k=bk, **kw),
+
+        # Arms hanging naturally at sides with hands at hip/upper-thigh level (halfW = 0.29..0.30)
+        S("Deltoid", "ellipsoid", [0.178, 0.55, -0.010], [0.056, 0.068, 0.056], col, mirror=[True, False, False], k=bk, **kw),
+        dict(_capsule_between("Upper Arm", [0.184, 0.54, -0.010], [0.228, 0.27, -0.018], 0.044, col, k=bk, **kw), mirror=[True, False, False]),
+        dict(_capsule_between("Forearm", [0.228, 0.27, -0.018], [0.258, 0.02, 0.010], 0.036, col, k=bk, **kw), mirror=[True, False, False]),
+        S("Hand", "ellipsoid", [0.268, -0.06, 0.014], [0.026, 0.078, 0.034], col, rot=[0, 0, 8], mirror=[True, False, False], k=bk * 0.6, **kw),
+
+        # Close-stance sculpted female legs with natural calf curve & flat-trimmed feet (y = -1.00 .. 0.00)
+        dict(_capsule_between("Thigh", [0.082, 0.00, -0.008], [0.068, -0.44, -0.038], 0.072, col, k=bk, **kw), mirror=[True, False, False]),
+        dict(_capsule_between("Calf", [0.068, -0.44, -0.038], [0.062, -0.86, -0.052], 0.048, col, k=bk, **kw), mirror=[True, False, False]),
+        S("Calf Muscle", "ellipsoid", [0.066, -0.58, -0.068], [0.048, 0.115, 0.044], col, mirror=[True, False, False], k=bk, **kw),
+        S("Foot", "ellipsoid", [0.066, -0.945, 0.012], [0.046, 0.056, 0.108], col,
+          mirror=[True, False, False], k=bk * 0.5, trimAxis=4, trimOffset=0.022, trimSmooth=0.008, **kw),
+    ]
+    return shapes
+
+
 BODY_SPECS = [
     ("Athletic Male A-Pose", 1, "Create an anatomically proportioned athletic male human body in sculpting A-pose", build_human_body,
      {"style": "male", "pose": "a_pose", "c1": "#e5b496", "c2": "#c89678"}),
@@ -2191,6 +2229,8 @@ BODY_SPECS = [
      {"style": "chibi", "pose": "a_pose", "c1": "#f2c6ac", "c2": "#4c78c8"}),
     ("Ecorche Anatomy Model", 1, "Create a crimson muscle-study ecorche human anatomy figure with ivory collarbone and spine accents", build_human_body,
      {"style": "ecorche", "pose": "a_pose", "c1": "#a83834", "c2": "#ece4d0", "rough": 0.46}),
+    ("Female Display Mannequin", 1, "Create a sleek matte-ivory featureless female display mannequin with arms at sides and flat feet", build_exact_female_mannequin,
+     {"c1": "#ece9e2", "rough": 0.34, "coat": 0.22}),
 ]
 
 SPECS.extend(BODY_SPECS)
@@ -2263,7 +2303,7 @@ def apply_semantic_structure(name: str, idx: int, shapes: list) -> list:
 
 
 def main() -> int:
-    assert len(SPECS) == 485, f"Expected 485 specs, got {len(SPECS)}"
+    assert len(SPECS) == 486, f"Expected 486 specs, got {len(SPECS)}"
     seen = set()
     cat_counts = [0] * len(CATEGORIES)
     out_path = os.path.join(SCRIPT_DIR, "schematics_db.jsonl")
@@ -2276,7 +2316,7 @@ def main() -> int:
         seen.add(name)
         cat_counts[cat_idx] += 1
 
-        raw_shapes = builder(params) if builder in (build_hand, build_human_body) else apply_semantic_structure(name, idx, builder(params))
+        raw_shapes = builder(params) if builder in (build_hand, build_human_body, build_exact_female_mannequin) else apply_semantic_structure(name, idx, builder(params))
         raw_obj = {"group_name": name, "shapes": raw_shapes}
         norm = validate_and_normalize_schematic(json.dumps(raw_obj))
         assert 4 <= len(norm["shapes"]) <= 32, f"{name} bad shape count {len(norm['shapes'])}"

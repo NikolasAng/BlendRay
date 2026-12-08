@@ -1,0 +1,2682 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BlendRay — Engineering & Architecture Documentation Portal</title>
+  <link rel="icon" type="image/png" href="logo.png" />
+  <meta name="description" content="BlendRay is a native C++20 / OpenGL 4.6 compute path-traced SDF & CSG 3D modeling studio with multi-threaded mesh export. Explore our architecture, 40-item roadmap, and open graphics engineering roles." />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="BlendRay Studio — Native C++20 / OpenGL 4.6 SDF & CSG Modeler" />
+  <meta property="og:description" content="Topology-free SDF/CSG sculpting, 60 FPS GPU compute studio rendering, and game-ready mesh export. Inspect our technical architecture & open C++/GLSL engineering opportunities." />
+  <meta property="og:image" content="image_c8cfa9.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="BlendRay Studio — Native C++20 / OpenGL 4.6 SDF & CSG Modeler" />
+  <meta name="twitter:description" content="Real-time GPU compute path tracer + dual CPU/GPU SDF modeling engine. Architecture docs, 40-feature spec & engineering collaboration brief." />
+  <meta name="twitter:image" content="image_c8cfa9.jpg" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'system-ui', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            canvas: '#0d1117',
+            surface: '#161b22',
+            surfaceHover: '#1f2630',
+            border: '#30363d',
+            accentCyan: '#38bdf8',
+            accentEmerald: '#34d399',
+            accentAmber: '#fbbf24',
+            accentPurple: '#c084fc',
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    /* Custom scrollbar for dark IDE feel */
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: #0d1117; }
+    ::-webkit-scrollbar-thumb { background: #30363d; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #484f58; }
+
+    body {
+      background-color: #0d1117;
+      color: #e6edf3;
+    }
+
+    .doc-section {
+      display: none;
+      animation: fadeIn 0.2s ease-out;
+    }
+    .doc-section.active {
+      display: block;
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* Code block styling */
+    pre {
+      background-color: #090d13;
+      border: 1px solid #30363d;
+      border-radius: 0.5rem;
+      padding: 1rem;
+      overflow-x: auto;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 0.8125rem;
+      line-height: 1.55;
+      color: #c9d1d9;
+    }
+    code:not(pre code) {
+      background-color: rgba(56, 189, 248, 0.12);
+      color: #7dd3fc;
+      padding: 0.125rem 0.375rem;
+      border-radius: 0.25rem;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 0.82em;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    th {
+      background-color: #161b22;
+      color: #9ca3af;
+      font-weight: 600;
+      text-transform: uppercase;
+      font-size: 0.72rem;
+      letter-spacing: 0.05em;
+      padding: 0.75rem 1rem;
+      text-align: left;
+      border-bottom: 1px solid #30363d;
+    }
+    td {
+      padding: 0.7rem 1rem;
+      border-bottom: 1px solid #21262d;
+      font-size: 0.875rem;
+      vertical-align: top;
+    }
+    tr:hover td {
+      background-color: rgba(255, 255, 255, 0.02);
+    }
+    .highlight-match {
+      background-color: rgba(251, 191, 36, 0.25);
+      border-bottom: 1px solid #fbbf24;
+      color: #fef08a;
+      border-radius: 2px;
+      padding: 0 2px;
+    }
+    .logo-glow {
+      filter: drop-shadow(0 0 12px rgba(251, 146, 60, 0.35)) drop-shadow(0 4px 10px rgba(0, 0, 0, 0.6));
+    }
+    .svg-node {
+      cursor: pointer;
+      transition: transform 0.15s ease, filter 0.15s ease;
+    }
+    .svg-node:hover {
+      filter: brightness(1.18);
+    }
+
+    /* Interactive Showcase Callout Pins & Comparison Slider */
+    @keyframes pinPulse {
+      0%, 100% { transform: translate(-50%, -50%) scale(1); box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.55); }
+      50% { transform: translate(-50%, -50%) scale(1.08); box-shadow: 0 0 0 8px rgba(56, 189, 248, 0); }
+    }
+    .callout-pin {
+      position: absolute;
+      transform: translate(-50%, -50%);
+      animation: pinPulse 2.6s infinite;
+      transition: background-color 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
+    }
+    .callout-pin.active-pin {
+      animation: none;
+      transform: translate(-50%, -50%) scale(1.18);
+    }
+    .showcase-fade {
+      transition: opacity 0.24s ease, transform 0.24s ease;
+    }
+  </style>
+</head>
+<body class="antialiased selection:bg-sky-500/30 selection:text-sky-200">
+
+  <!-- Direct Apply / Contact Founder Modal -->
+  <div id="apply-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/85 p-4 backdrop-blur-md" onclick="closeApplyModal(event)">
+    <div class="relative w-full max-w-xl rounded-2xl border border-emerald-500/40 bg-surface p-6 shadow-2xl space-y-5" onclick="event.stopPropagation()">
+      <div class="flex items-start justify-between border-b border-border pb-4">
+        <div class="flex items-center gap-3">
+          <img src="logo.png" alt="BlendRay Logo" class="h-9 w-9 object-contain logo-glow" onerror="this.style.display='none'" />
+          <div>
+            <span class="font-mono text-[11px] uppercase tracking-wider text-emerald-400">Engineering Collaboration</span>
+            <h3 class="text-lg font-bold text-white">Connect with BlendRay Founder</h3>
+          </div>
+        </div>
+        <button onclick="closeApplyModal()" class="rounded-lg border border-border bg-canvas px-2.5 py-1 font-mono text-xs text-slate-300 hover:border-rose-500/50 hover:text-rose-300 transition-colors">
+          ESC ✕
+        </button>
+      </div>
+
+      <div class="space-y-4 text-sm">
+        <div>
+          <label for="apply-role-select" class="block font-mono text-xs text-slate-400 mb-1.5">Select Target Track / Subsystem</label>
+          <select id="apply-role-select" onchange="updateApplyTemplate()" class="w-full rounded-lg border border-border bg-canvas px-3 py-2 text-xs sm:text-sm text-slate-200 focus:border-emerald-500 focus:outline-none">
+            <option value="Dual Contouring & QEF Mesher (C++20)">Dual Contouring &amp; QEF Sharp-Edge Mesher (C++20)</option>
+            <option value="GPU LBVH & OpenGL 4.6 Compute Optimization">GPU LBVH &amp; OpenGL 4.6 Compute Optimization (GLSL)</option>
+            <option value="Procedural SDF Weathering & Volumetric SSS">Procedural SDF Weathering &amp; Random-Walk SSS (GLSL)</option>
+            <option value="FK Kinematics, Subgroup CSG & Gizmo UX">FK Kinematics, Subgroup CSG &amp; ImGui Gizmo UX</option>
+            <option value="General C++ / Graphics Collaboration">General C++ / Graphics Engineering Collaboration</option>
+          </select>
+        </div>
+
+        <div>
+          <label for="apply-model-select" class="block font-mono text-xs text-slate-400 mb-1.5">Preferred Engagement Model</label>
+          <select id="apply-model-select" onchange="updateApplyTemplate()" class="w-full rounded-lg border border-border bg-canvas px-3 py-2 text-xs sm:text-sm text-slate-200 focus:border-emerald-500 focus:outline-none">
+            <option value="Scoped Milestone Contract (Fixed Deliverable)">Scoped Milestone Contract (Fixed Deliverable)</option>
+            <option value="Part-Time / Hourly Graphics Engineering">Part-Time / Hourly Graphics Engineering</option>
+            <option value="Technical Co-Builder / Revenue-Share">Technical Co-Builder / Long-Term Partnership</option>
+          </select>
+        </div>
+
+        <div>
+          <div class="flex items-center justify-between mb-1.5">
+            <span class="font-mono text-xs text-slate-400">Ready-to-Send Intro Message</span>
+            <button onclick="copyApplyMessage()" class="font-mono text-[11px] text-sky-400 hover:text-sky-300">Copy Template</button>
+          </div>
+          <textarea id="apply-message-box" rows="5" class="w-full rounded-lg border border-border bg-canvas p-3 font-mono text-xs text-slate-300 leading-relaxed focus:border-emerald-500 focus:outline-none"></textarea>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
+        <div class="font-mono text-xs text-slate-400">
+          Direct Email: <span class="text-slate-200 select-all">dev@blendray.studio</span>
+        </div>
+        <div class="flex items-center gap-2.5">
+          <button onclick="copyApplyMessage()" class="rounded-xl border border-border bg-canvas px-3.5 py-2 text-xs font-semibold text-slate-200 hover:border-sky-500/50 hover:text-sky-300 transition-colors">
+            Copy Pitch &amp; Email
+          </button>
+          <a id="apply-mailto-link" href="mailto:dev@blendray.studio?subject=BlendRay%20C%2B%2B%20%2F%20Graphics%20Engineering%20Inquiry" class="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 transition-colors">
+            <span>Open Mail Client</span>
+            <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M14 5l7 7m0 0l-7 7m7-7H3" />
+            </svg>
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Full-Screen Image Lightbox Modal -->
+  <div id="lightbox-modal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/92 p-3 sm:p-5 backdrop-blur-md" onclick="closeLightbox(event)">
+    <div class="relative flex max-h-[94vh] w-full max-w-6xl flex-col rounded-2xl border border-border bg-surface p-3 sm:p-4 shadow-2xl" onclick="event.stopPropagation()">
+      <!-- Top Bar -->
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3 px-1 mb-3">
+        <div class="flex items-center gap-2.5">
+          <img src="logo.png" alt="BlendRay Logo" class="h-6 w-6 object-contain logo-glow" onerror="this.style.display='none'" />
+          <div>
+            <span id="lightbox-title" class="font-mono text-xs sm:text-sm font-bold text-white block">BlendRay Native Studio Viewport</span>
+            <span id="lightbox-counter" class="font-mono text-[10px] text-sky-400">Capture 1 of 2 • Use ← / → Arrows to switch</span>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button onclick="navigateLightbox(-1)" title="Previous Capture (Left Arrow)" class="rounded-lg border border-border bg-canvas px-2.5 py-1.5 font-mono text-xs text-slate-300 hover:border-sky-500/50 hover:text-sky-300 transition-colors">
+            ← Prev
+          </button>
+          <button onclick="navigateLightbox(1)" title="Next Capture (Right Arrow)" class="rounded-lg border border-border bg-canvas px-2.5 py-1.5 font-mono text-xs text-slate-300 hover:border-sky-500/50 hover:text-sky-300 transition-colors">
+            Next →
+          </button>
+          <button id="lightbox-zoom-btn" onclick="toggleLightboxZoom()" class="rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 font-mono text-xs font-semibold text-sky-300 hover:bg-sky-500/25 transition-colors">
+            Zoom: 100% (Click to 185%)
+          </button>
+          <button onclick="closeLightbox()" class="rounded-lg border border-border bg-canvas px-3 py-1.5 font-mono text-xs text-slate-300 hover:border-rose-500/50 hover:text-rose-300 transition-colors">
+            ESC ✕
+          </button>
+        </div>
+      </div>
+
+      <!-- Pan / Zoom Viewport Container -->
+      <div id="lightbox-viewport" class="relative flex-1 overflow-hidden rounded-xl border border-border bg-canvas select-none" style="min-height: 55vh; max-height: 74vh;">
+        <img
+          id="lightbox-img"
+          src=""
+          alt="Expanded Studio Screenshot"
+          class="h-full w-full object-contain mx-auto transition-transform duration-200 ease-out origin-center cursor-zoom-in"
+          draggable="false"
+        />
+        <div id="lightbox-pan-hint" class="pointer-events-none absolute bottom-3 right-3 rounded-lg border border-border/80 bg-black/75 px-2.5 py-1 font-mono text-[11px] text-slate-300 backdrop-blur-sm">
+          Click image to Zoom • Drag to Pan when zoomed
+        </div>
+      </div>
+
+      <p id="lightbox-caption" class="mt-3 px-1 text-xs text-slate-300 leading-relaxed"></p>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="fixed bottom-5 right-5 z-50 hidden items-center gap-2.5 rounded-lg border border-emerald-500/40 bg-[#161b22]/95 px-4 py-3 text-sm font-medium text-emerald-300 shadow-2xl backdrop-blur-md">
+    <svg class="h-4 w-4 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+      <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+    </svg>
+    <span id="toast-msg">Copied to clipboard</span>
+  </div>
+
+  <!-- Mobile Header -->
+  <header class="sticky top-0 z-40 flex items-center justify-between border-b border-border bg-surface/95 px-4 py-3 backdrop-blur lg:hidden">
+    <div class="flex items-center gap-2.5">
+      <img src="logo.png" alt="BlendRay Logo" class="h-8 w-8 object-contain logo-glow" onerror="this.onerror=null;this.src='https://placehold.co/64x64/161b22/fb923c?text=BR'" />
+      <div>
+        <span class="font-bold tracking-tight text-white">BlendRay</span>
+        <span class="ml-1.5 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-300 border border-amber-500/30">DOCS v1.0</span>
+      </div>
+    </div>
+    <button id="mobile-menu-btn" class="rounded-lg border border-border bg-canvas p-2 text-slate-300 hover:bg-surfaceHover">
+      <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16" />
+      </svg>
+    </button>
+  </header>
+
+  <div class="flex min-h-screen">
+    <!-- Persistent Left Sidebar -->
+    <aside id="sidebar" class="fixed inset-y-0 left-0 z-30 flex w-72 -translate-x-full flex-col border-r border-border bg-surface transition-transform duration-200 lg:static lg:translate-x-0">
+      <!-- Brand -->
+      <div class="hidden items-center gap-3 border-b border-border px-5 py-5 lg:flex">
+        <div class="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-amber-500/30 bg-canvas/90 p-1 shadow-lg">
+          <img src="logo.png" alt="BlendRay Official Logo" class="h-full w-full object-contain logo-glow" onerror="this.onerror=null;this.src='https://placehold.co/64x64/161b22/fb923c?text=BR'" />
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="text-base font-bold tracking-tight text-white">BlendRay Studio</h1>
+          </div>
+          <p class="font-mono text-[11px] text-slate-400">C++20 • OpenGL 4.6 • SDF/CSG</p>
+        </div>
+      </div>
+
+      <!-- Global Search -->
+      <div class="border-b border-border p-4">
+        <div class="relative">
+          <svg class="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z" />
+          </svg>
+          <input
+            id="global-search"
+            type="text"
+            placeholder="Search all 7 docs, shaders, specs..."
+            class="w-full rounded-lg border border-border bg-canvas py-2 pl-9 pr-8 text-xs text-slate-200 placeholder-slate-500 focus:border-sky-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
+          />
+          <button id="clear-search" class="hidden absolute right-2.5 top-2 text-slate-400 hover:text-white text-xs font-mono">✕</button>
+        </div>
+        <div id="search-status" class="mt-2 hidden text-[11px] font-mono text-amber-400"></div>
+      </div>
+
+      <!-- Navigation Links -->
+      <nav class="flex-1 space-y-1 overflow-y-auto p-3" id="nav-list">
+        <div class="px-2 pb-1.5 pt-1 font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+          Engineering & Pitch Suite (8)
+        </div>
+
+        <button data-target="doc-overview" class="nav-btn active flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left text-sm transition-colors bg-sky-500/10 text-sky-300 border border-sky-500/30">
+          <span class="mt-0.5 font-mono text-xs text-sky-400">00</span>
+          <div>
+            <div class="font-semibold leading-snug">OVERVIEW.md</div>
+            <div class="text-[11px] text-slate-400">Product Pitch, Capabilities & Roles</div>
+          </div>
+        </button>
+
+        <button data-target="doc-arch" class="nav-btn flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-slate-300 hover:bg-surfaceHover border border-transparent transition-colors">
+          <span class="mt-0.5 font-mono text-xs text-sky-400">01</span>
+          <div>
+            <div class="font-semibold leading-snug">ARCHITECTURE.md</div>
+            <div class="text-[11px] text-slate-400">Phase 0 C++20 & GL 4.6 Baseline</div>
+          </div>
+        </button>
+
+        <button data-target="doc-wishlist" class="nav-btn flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-slate-300 hover:bg-surfaceHover border border-transparent transition-colors">
+          <span class="mt-0.5 font-mono text-xs text-emerald-400">02</span>
+          <div class="flex-1">
+            <div class="flex items-center justify-between font-semibold leading-snug">
+              <span>FEATURE_WISHLIST.md</span>
+              <span id="sidebar-progress-badge" class="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-400">0/40</span>
+            </div>
+            <div class="text-[11px] text-slate-400">40-Item SDF/CSG Spec & Tracker</div>
+          </div>
+        </button>
+
+        <button data-target="doc-roadmap" class="nav-btn flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-slate-300 hover:bg-surfaceHover border border-transparent transition-colors">
+          <span class="mt-0.5 font-mono text-xs text-amber-400">03</span>
+          <div>
+            <div class="font-semibold leading-snug">IMPLEMENTATION_ROADMAP.md</div>
+            <div class="text-[11px] text-slate-400">5-Phase Plan & Commercial Strategy</div>
+          </div>
+        </button>
+
+        <button data-target="doc-guardrails" class="nav-btn flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-slate-300 hover:bg-surfaceHover border border-transparent transition-colors">
+          <span class="mt-0.5 font-mono text-xs text-rose-400">04</span>
+          <div>
+            <div class="font-semibold leading-snug">AGENT_GUARDRAILS.md</div>
+            <div class="text-[11px] text-slate-400">GPU↔CPU Parity & Quota Rules</div>
+          </div>
+        </button>
+
+        <button data-target="doc-game" class="nav-btn flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-slate-300 hover:bg-surfaceHover border border-transparent transition-colors">
+          <span class="mt-0.5 font-mono text-xs text-purple-400">05</span>
+          <div>
+            <div class="font-semibold leading-snug">GAME_PIPELINE_EXPORT.md</div>
+            <div class="text-[11px] text-slate-400">Dual Contouring, LODs & Baking</div>
+          </div>
+        </button>
+
+        <button data-target="doc-shader" class="nav-btn flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-slate-300 hover:bg-surfaceHover border border-transparent transition-colors">
+          <span class="mt-0.5 font-mono text-xs text-cyan-400">06</span>
+          <div>
+            <div class="font-semibold leading-snug">SHADER_WEATHERING_BIBLE.md</div>
+            <div class="text-[11px] text-slate-400">Edge Wear, Weld Seams & SSS</div>
+          </div>
+        </button>
+
+        <button data-target="doc-ai" class="nav-btn flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-slate-300 hover:bg-surfaceHover border border-transparent transition-colors">
+          <span class="mt-0.5 font-mono text-xs text-indigo-400">07</span>
+          <div>
+            <div class="font-semibold leading-snug">AI_SCHEMATIC_SPEC.md</div>
+            <div class="text-[11px] text-slate-400">JSON Generator & C++ Validator</div>
+          </div>
+        </button>
+      </nav>
+
+      <!-- Footer Actions -->
+      <div class="border-t border-border p-4 space-y-2">
+        <button id="download-zip-btn" class="flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500/15 border border-emerald-500/40 px-3 py-2 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25 transition-colors">
+          <svg class="h-4 w-4 text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+          </svg>
+          Download All 7 Docs (.zip)
+        </button>
+        <button id="copy-current-btn" class="flex w-full items-center justify-center gap-2 rounded-lg border border-border bg-canvas px-3 py-2 text-xs font-medium text-slate-200 hover:border-sky-500/50 hover:text-sky-300 transition-colors">
+          <svg class="h-4 w-4 text-sky-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+          </svg>
+          Copy Active Document (.md)
+        </button>
+        <button id="copy-all-btn" class="flex w-full items-center justify-center gap-2 rounded-lg bg-sky-500/15 border border-sky-500/30 px-3 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-500/25 transition-colors">
+          <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+          </svg>
+          Copy Complete 8-Doc Bundle
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 overflow-x-hidden px-4 py-6 sm:px-8 lg:px-12 lg:py-10">
+      <div class="mx-auto max-w-5xl space-y-8">
+
+        <!-- ========================================================= -->
+        <!-- DEVELOPER RECRUITMENT & LIVE SDF HERO SECTION             -->
+        <!-- ========================================================= -->
+        <div class="relative overflow-hidden rounded-2xl border border-amber-500/30 bg-gradient-to-br from-[#161c26] via-[#101620] to-[#0d1117] p-6 sm:p-8 lg:p-10 shadow-2xl">
+          <!-- Decorative Grid Glow -->
+          <div class="pointer-events-none absolute -right-24 -top-24 h-80 w-80 rounded-full bg-amber-500/10 blur-3xl"></div>
+          <div class="pointer-events-none absolute -bottom-24 left-1/3 h-64 w-64 rounded-full bg-sky-500/10 blur-3xl"></div>
+
+          <div class="relative z-10 grid gap-8 lg:grid-cols-12 lg:items-center">
+            <!-- Left 7 Cols: Pitch, Stack & CTAs -->
+            <div class="space-y-5 lg:col-span-7">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 py-1 font-mono text-[11px] font-semibold text-emerald-300">
+                  <span class="h-2 w-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                  HIRING / COLLABORATING: C++ &amp; OPENGL ENGINEERS
+                </span>
+                <span class="rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 font-mono text-[11px] text-amber-300">
+                  Live Native Build • Model 60 FPS
+                </span>
+              </div>
+
+              <!-- Brand Logo + Headline Lockup -->
+              <div class="flex flex-col gap-4 sm:flex-row sm:items-center">
+                <div class="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl border border-amber-500/35 bg-canvas/90 p-2 shadow-2xl sm:h-20 sm:w-20">
+                  <img src="logo.png" alt="BlendRay 3D Metallic Logo" class="h-full w-full object-contain logo-glow" onerror="this.onerror=null;this.src='https://placehold.co/128x128/161b22/fb923c?text=BR'" />
+                </div>
+                <div class="space-y-1.5">
+                  <h1 class="text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
+                    BlendRay <span class="bg-gradient-to-r from-amber-300 via-orange-400 to-sky-400 bg-clip-text text-transparent">SDF / CSG Studio</span>
+                  </h1>
+                  <p class="text-sm sm:text-base text-slate-300 leading-relaxed">
+                    A native <strong>Signed Distance Field &amp; CSG 3D modeling workstation</strong> powered by an OpenGL 4.6 compute path tracer and multi-threaded Surface Nets meshing—built for topology-free sculpting with game-ready mesh export.
+                  </p>
+                </div>
+              </div>
+
+              <!-- Tech Stack Badges -->
+              <div class="flex flex-wrap gap-1.5">
+                <span class="rounded-md border border-sky-500/30 bg-sky-500/10 px-2.5 py-1 font-mono text-[11px] font-medium text-sky-300">C++20</span>
+                <span class="rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1 font-mono text-[11px] font-medium text-cyan-300">OpenGL 4.6 Compute</span>
+                <span class="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 font-mono text-[11px] font-medium text-emerald-300">GLSL Path Tracing</span>
+                <span class="rounded-md border border-purple-500/30 bg-purple-500/10 px-2.5 py-1 font-mono text-[11px] font-medium text-purple-300">Surface Nets / QEF</span>
+                <span class="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 font-mono text-[11px] font-medium text-amber-300">Dear ImGui v1.91.8</span>
+              </div>
+
+              <!-- Key Codebase Metrics -->
+              <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                <div class="rounded-xl border border-border/80 bg-canvas/75 p-3">
+                  <div class="font-mono text-lg sm:text-xl font-extrabold text-white">~5,960</div>
+                  <div class="text-[11px] text-slate-400">C++20 / GLSL LOC</div>
+                </div>
+                <div class="rounded-xl border border-border/80 bg-canvas/75 p-3">
+                  <div class="font-mono text-lg sm:text-xl font-extrabold text-sky-400">14 Types</div>
+                  <div class="text-[11px] text-slate-400">SDF &amp; Bezier Splines</div>
+                </div>
+                <div class="rounded-xl border border-border/80 bg-canvas/75 p-3">
+                  <div class="font-mono text-lg sm:text-xl font-extrabold text-emerald-400">585+</div>
+                  <div class="text-[11px] text-slate-400">Built-in Schematics</div>
+                </div>
+                <div class="rounded-xl border border-border/80 bg-canvas/75 p-3">
+                  <div class="font-mono text-lg sm:text-xl font-extrabold text-amber-400">60 FPS</div>
+                  <div class="text-[11px] text-slate-400">RX 7600 Model Mode</div>
+                </div>
+              </div>
+
+              <!-- Quick CTA Buttons -->
+              <div class="flex flex-wrap items-center gap-2.5 pt-1">
+                <button onclick="openApplyModal()" class="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs sm:text-sm font-bold text-slate-950 shadow-lg shadow-emerald-500/20 hover:bg-emerald-400 transition-colors">
+                  <span>Apply / Contact Founder</span>
+                  <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
+                  </svg>
+                </button>
+                <button onclick="activateSection('doc-arch')" class="inline-flex items-center gap-2 rounded-xl bg-sky-500/15 border border-sky-500/40 px-4 py-2.5 text-xs sm:text-sm font-semibold text-sky-300 hover:bg-sky-500/25 transition-colors">
+                  <span>Architecture</span>
+                </button>
+                <button onclick="document.getElementById('download-zip-btn').click()" class="inline-flex items-center gap-2 rounded-xl border border-border bg-surface px-3.5 py-2.5 text-xs sm:text-sm font-medium text-slate-200 hover:bg-surfaceHover transition-colors">
+                  <span>Download Docs (.zip)</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Right 5 Cols: Interactive Real-Time WebGL2 SDF Raymarching Mini-Demo -->
+            <div class="lg:col-span-5">
+              <div class="rounded-2xl border border-border bg-canvas/90 p-3 shadow-2xl space-y-2.5">
+                <div class="flex items-center justify-between px-1">
+                  <div class="flex items-center gap-1.5">
+                    <span class="h-2 w-2 rounded-full bg-amber-400"></span>
+                    <span class="font-mono text-[11px] font-semibold text-slate-200">LIVE WEBGL2 SDF RAYMARCHER</span>
+                  </div>
+                  <span id="sdf-demo-fps" class="font-mono text-[10px] text-emerald-400">60 FPS</span>
+                </div>
+
+                <!-- Interactive Raymarching Canvas -->
+                <div class="relative overflow-hidden rounded-xl border border-border bg-[#090d13]" style="height: 235px;">
+                  <canvas id="sdf-hero-canvas" class="block h-full w-full cursor-grab active:cursor-grabbing"></canvas>
+                  <div class="pointer-events-none absolute bottom-2 left-2 rounded bg-black/65 px-2 py-0.5 font-mono text-[10px] text-slate-300 backdrop-blur-sm">
+                    Drag to Orbit • Scroll to Zoom
+                  </div>
+                </div>
+
+                <!-- Shader Preset Toggles -->
+                <div class="grid grid-cols-3 gap-1.5">
+                  <button data-sdf-preset="0" class="sdf-preset-btn rounded-lg border border-amber-500/40 bg-amber-500/15 px-2 py-1.5 font-mono text-[10px] font-semibold text-amber-300 transition-colors">
+                    BlendRay Emblem
+                  </button>
+                  <button data-sdf-preset="1" class="sdf-preset-btn rounded-lg border border-border bg-surface px-2 py-1.5 font-mono text-[10px] text-slate-400 hover:text-white transition-colors">
+                    Smooth CSG + Chamfer
+                  </button>
+                  <button data-sdf-preset="2" class="sdf-preset-btn rounded-lg border border-border bg-surface px-2 py-1.5 font-mono text-[10px] text-slate-400 hover:text-white transition-colors">
+                    Emissive Weld Seam
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ========================================================= -->
+        <!-- DOCUMENT 0: OVERVIEW.md (Current Capabilities & Pitch)    -->
+        <!-- ========================================================= -->
+        <section id="doc-overview" class="doc-section active space-y-8" data-title="OVERVIEW.md">
+          <div class="border-b border-border pb-6">
+            <div class="flex flex-wrap items-center gap-2 text-xs font-mono text-sky-400 mb-2">
+              <span class="rounded bg-sky-500/10 px-2 py-0.5 border border-sky-500/20">EXECUTIVE &amp; TECHNICAL OVERVIEW</span>
+              <span>•</span>
+              <span>CURRENT PRODUCTION BASELINE</span>
+            </div>
+            <h2 class="text-2xl font-extrabold tracking-tight text-white sm:text-3xl">What BlendRay Does Today &amp; Live Studio UI</h2>
+            <p class="mt-3 text-slate-400 leading-relaxed">
+              BlendRay eliminates traditional polygon topology bottlenecks during 3D ideation and hard-surface/organic modeling. Artists combine analytical Signed Distance Field primitives using real-time smooth CSG booleans, preview scenes under a progressive Monte Carlo path tracer, and export watertight polygon meshes with a single click.
+            </p>
+          </div>
+
+          <!-- ========================================================= -->
+          <!-- LIVE STUDIO SHOWCASE & UI ARCHITECTURE GALLERY            -->
+          <!-- ========================================================= -->
+          <div class="rounded-2xl border border-border bg-surface p-5 sm:p-7 space-y-5 shadow-xl">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div class="flex items-center gap-2 font-mono text-xs text-amber-400">
+                  <span class="rounded bg-amber-500/15 px-2 py-0.5 border border-amber-500/30">REAL NATIVE BUILD CAPTURE</span>
+                  <span>•</span>
+                  <span>DEAR IMGUI + OPENGL 4.6 COMPUTE</span>
+                </div>
+                <h3 class="mt-1 text-xl font-bold text-white">Live Studio Showcase &amp; UI Architecture</h3>
+              </div>
+
+              <!-- Interactive Theme / Scene Switcher Tabs -->
+              <div class="flex flex-wrap gap-2 rounded-xl border border-border bg-canvas p-1.5">
+                <button id="tab-shot-dark" onclick="switchShowcase('dark')" class="showcase-tab-btn rounded-lg bg-sky-500/20 border border-sky-500/40 px-3 py-1.5 text-xs font-semibold text-sky-300 transition-colors">
+                  Dark Studio + AI Composer
+                </button>
+                <button id="tab-shot-light" onclick="switchShowcase('light')" class="showcase-tab-btn rounded-lg border border-transparent px-3 py-1.5 text-xs font-medium text-slate-400 hover:text-white transition-colors">
+                  Light Theme + Variable Fillet CSG
+                </button>
+                <button id="tab-shot-split" onclick="switchShowcase('split')" class="showcase-tab-btn rounded-lg border border-transparent px-3 py-1.5 text-xs font-medium text-slate-400 hover:text-white transition-colors">
+                  Side-by-Side Compare
+                </button>
+              </div>
+            </div>
+
+            <!-- Main Interactive Viewport Frame -->
+            <div id="showcase-single-view" class="space-y-4">
+              <div class="group relative overflow-hidden rounded-xl border border-border bg-canvas">
+                <!-- Top Telemetry Overlay Strip -->
+                <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-[#0b0f17]/95 px-3.5 py-2 text-[11px] font-mono">
+                  <span id="showcase-badge" class="text-sky-300 font-semibold">CAPTURE A • DARK STUDIO WORKSPACE &amp; MESH-TO-SDF REFERENCE</span>
+                  <div class="flex items-center gap-2">
+                    <span id="showcase-perf" class="rounded bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 text-emerald-300">Model 60 FPS • Persp • 75% Render Scale</span>
+                    <button
+                      onclick="toggleCalloutPins()"
+                      id="toggle-pins-btn"
+                      class="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-amber-300 hover:bg-amber-500/25 transition-colors"
+                    >
+                      Pins: ON
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Screenshot Canvas + Interactive Callout Pins Overlay -->
+                <div id="showcase-stage" class="relative w-full overflow-hidden bg-[#090d13]">
+                  <img
+                    id="showcase-main-img"
+                    src="image_c8cfa9.jpg"
+                    alt="BlendRay Native Studio Viewport"
+                    class="showcase-fade block w-full h-auto max-h-[560px] object-contain mx-auto cursor-zoom-in"
+                    onclick="openLightboxFromCurrent()"
+                    onerror="handleShowcaseImgError(this, 'dark')"
+                  />
+
+                  <!-- 5 Interactive Clickable UI Callout Pins -->
+                  <div id="showcase-pins-layer" class="pointer-events-none absolute inset-0"></div>
+
+                  <!-- Bottom-right Expand Lightbox Button -->
+                  <button
+                    onclick="openLightboxFromCurrent()"
+                    class="absolute bottom-3 right-3 inline-flex items-center gap-1.5 rounded-lg border border-border/90 bg-canvas/90 px-3 py-1.5 font-mono text-xs font-semibold text-white shadow-lg backdrop-blur-md hover:border-sky-400 hover:text-sky-300 transition-colors"
+                  >
+                    <svg class="h-3.5 w-3.5 text-sky-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-4.35-4.35M11 8v6m-3-3h6m5 0a8 8 0 11-16 0 8 8 0 0116 0z" />
+                    </svg>
+                    <span>Inspect Fullscreen</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Active Pin Detail Banner -->
+              <div id="showcase-active-pin-banner" class="rounded-xl border border-sky-500/35 bg-sky-950/20 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div class="flex items-start sm:items-center gap-3">
+                  <span id="active-pin-num" class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-sky-500 font-mono text-xs font-bold text-slate-950">1</span>
+                  <div>
+                    <div id="active-pin-title" class="font-mono text-xs font-bold text-sky-300">Scene &amp; Groups Outliner + Undo History Stack</div>
+                    <p id="active-pin-detail" class="text-xs text-slate-300 mt-0.5">Hierarchical tree of grouped SDF strokes with visibility flags, active selection highlighting, and a 50–87 step full-state Undo/Redo history log.</p>
+                  </div>
+                </div>
+                <span id="active-pin-file" class="shrink-0 rounded border border-border bg-canvas px-2.5 py-1 font-mono text-[11px] text-slate-400">ui.cpp • Scene Outliner</span>
+              </div>
+
+              <!-- Description & 5-Column Architecture Callout Grid -->
+              <p id="showcase-desc" class="text-xs sm:text-sm text-slate-300 leading-relaxed"></p>
+              <div id="showcase-callouts" class="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-5 text-xs"></div>
+            </div>
+
+            <!-- Interactive Before/After Split Comparison Slider + Side-by-Side View -->
+            <div id="showcase-split-view" class="hidden space-y-6">
+              <!-- Interactive Draggable Before/After Split Slider -->
+              <div class="space-y-2.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="font-mono text-xs font-bold text-amber-300">INTERACTIVE SPLIT WIPE: DRAG SLIDER TO COMPARE DARK VS LIGHT STUDIO THEMES</span>
+                  <span id="split-slider-readout" class="font-mono text-xs text-slate-400">Split: 50% Dark / 50% Light</span>
+                </div>
+
+                <div
+                  id="split-compare-container"
+                  class="relative w-full overflow-hidden rounded-xl border border-border bg-canvas select-none cursor-ew-resize"
+                  style="aspect-ratio: 16 / 9; max-height: 540px;"
+                >
+                  <!-- Base Layer (Right / Light Theme) -->
+                  <img
+                    id="split-img-right"
+                    src="image_c8cc48.jpg"
+                    alt="Light Studio Theme"
+                    class="absolute inset-0 h-full w-full object-contain bg-[#090d13]"
+                    draggable="false"
+                    onerror="handleShowcaseImgError(this, 'light')"
+                  />
+
+                  <!-- Clipped Overlay Layer (Left / Dark Theme) -->
+                  <div id="split-left-clip" class="absolute inset-0 overflow-hidden" style="clip-path: inset(0 50% 0 0);">
+                    <img
+                      id="split-img-left"
+                      src="image_c8cfa9.jpg"
+                      alt="Dark Studio Theme"
+                      class="h-full w-full object-contain bg-[#090d13]"
+                      draggable="false"
+                      onerror="handleShowcaseImgError(this, 'dark')"
+                    />
+                  </div>
+
+                  <!-- Vertical Divider Handle -->
+                  <div id="split-divider-line" class="pointer-events-none absolute inset-y-0 w-0.5 bg-amber-400 shadow-[0_0_12px_rgba(251,191,36,0.9)]" style="left: 50%;">
+                    <div class="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 flex h-9 w-9 items-center justify-center rounded-full border-2 border-amber-400 bg-canvas/95 text-amber-300 shadow-xl font-mono text-xs font-bold">
+                      ↔
+                    </div>
+                  </div>
+
+                  <!-- Corner Theme Labels -->
+                  <span class="pointer-events-none absolute top-3 left-3 rounded-md border border-sky-500/40 bg-canvas/85 px-2.5 py-1 font-mono text-[11px] font-semibold text-sky-300 backdrop-blur-sm">
+                    DARK STUDIO (image_c8cfa9.jpg)
+                  </span>
+                  <span class="pointer-events-none absolute top-3 right-3 rounded-md border border-amber-500/40 bg-canvas/85 px-2.5 py-1 font-mono text-[11px] font-semibold text-amber-300 backdrop-blur-sm">
+                    LIGHT STUDIO (image_c8cc48.jpg)
+                  </span>
+                </div>
+              </div>
+
+              <!-- Side-by-Side Dual Cards -->
+              <div class="grid gap-4 md:grid-cols-2">
+                <div class="rounded-xl border border-border bg-canvas p-3 space-y-2.5">
+                  <div class="flex items-center justify-between">
+                    <span class="font-mono text-xs font-bold text-sky-300">Dark Studio + AI Composer</span>
+                    <button onclick="openLightboxByIndex(0)" class="font-mono text-[11px] text-slate-400 hover:text-sky-300">Expand ↗</button>
+                  </div>
+                  <img
+                    src="image_c8cfa9.jpg"
+                    alt="Dark Studio Screenshot"
+                    class="w-full rounded-lg border border-border object-contain cursor-zoom-in"
+                    onclick="openLightboxByIndex(0)"
+                    onerror="handleShowcaseImgError(this, 'dark')"
+                  />
+                  <p class="text-xs text-slate-400">Features 586 Object Schematics, Mesh-to-SDF Reference tinting, AI SDF Composer controls, and PBR Environment / Bounce / HDRI settings.</p>
+                </div>
+
+                <div class="rounded-xl border border-border bg-canvas p-3 space-y-2.5">
+                  <div class="flex items-center justify-between">
+                    <span class="font-mono text-xs font-bold text-amber-300">Light Theme + Variable Fillet CSG</span>
+                    <button onclick="openLightboxByIndex(1)" class="font-mono text-[11px] text-slate-400 hover:text-amber-300">Expand ↗</button>
+                  </div>
+                  <img
+                    src="image_c8cc48.jpg"
+                    alt="Light Studio Screenshot"
+                    class="w-full rounded-lg border border-border object-contain cursor-zoom-in"
+                    onclick="openLightboxByIndex(1)"
+                    onerror="handleShowcaseImgError(this, 'light')"
+                  />
+                  <p class="text-xs text-slate-400">20-stroke Wooden Artist Mannequin with procedural wood-grain PBR, Variable Fillet 5-pt Polygon (V0–V4 radii), and 5,828-tri live mesh telemetry.</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- ========================================================= -->
+          <!-- INTERACTIVE SVG DUAL GPU/CPU ARCHITECTURE PIPELINE        -->
+          <!-- ========================================================= -->
+          <div class="rounded-2xl border border-border bg-surface p-6 space-y-4 shadow-xl">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div class="font-mono text-xs text-sky-400">INTERACTIVE PIPELINE BLUEPRINT • CLICK ANY NODE TO INSPECT</div>
+                <h3 class="text-lg sm:text-xl font-bold text-white mt-0.5">Dual GPU Compute &amp; CPU Mirror Architecture</h3>
+              </div>
+              <span class="rounded bg-canvas border border-border px-2.5 py-1 font-mono text-[11px] text-slate-300">Single Source of Truth: SceneState</span>
+            </div>
+
+            <div class="overflow-x-auto rounded-xl border border-border bg-[#090d13] p-4">
+              <svg viewBox="0 0 880 315" class="w-full min-w-[680px] h-auto select-none" xmlns="http://www.w3.org/2000/svg">
+                <defs>
+                  <marker id="arrow-sky" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+                  </marker>
+                  <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399" />
+                  </marker>
+                  <marker id="arrow-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24" />
+                  </marker>
+                </defs>
+
+                <!-- Lane Backgrounds -->
+                <rect x="215" y="12" width="650" height="135" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1.5" />
+                <text x="230" y="32" fill="#38bdf8" font-family="JetBrains Mono, monospace" font-size="10" font-weight="bold">GPU COMPUTE PATH (OPENGL 4.6)</text>
+
+                <rect x="215" y="168" width="650" height="135" rx="12" fill="#0d1917" stroke="#1e2e2a" stroke-width="1.5" />
+                <text x="230" y="188" fill="#34d399" font-family="JetBrains Mono, monospace" font-size="10" font-weight="bold">CPU SDF MIRROR PATH (MULTI-THREADED C++20)</text>
+
+                <!-- Node 1: SceneState -->
+                <g class="svg-node" onclick="inspectPipelineNode('scene')">
+                  <rect x="14" y="102" width="168" height="110" rx="12" fill="#161b22" stroke="#fbbf24" stroke-width="2" />
+                  <text x="98" y="130" text-anchor="middle" fill="#fbbf24" font-family="JetBrains Mono, monospace" font-size="11" font-weight="bold">SceneState</text>
+                  <text x="98" y="148" text-anchor="middle" fill="#e6edf3" font-family="Inter, sans-serif" font-size="11" font-weight="600">native/src/scene.h</text>
+                  <text x="98" y="166" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono, monospace" font-size="9.5">ops[] • 14 Primitives</text>
+                  <text x="98" y="181" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono, monospace" font-size="9.5">50-Step Undo/Redo</text>
+                  <text x="98" y="198" text-anchor="middle" fill="#fbbf24" font-family="JetBrains Mono, monospace" font-size="9">[Click Details]</text>
+                </g>
+
+                <!-- Arrows from SceneState -->
+                <path d="M 182 135 L 228 92" stroke="#38bdf8" stroke-width="2" fill="none" marker-end="url(#arrow-sky)" />
+                <path d="M 182 178 L 228 232" stroke="#34d399" stroke-width="2" fill="none" marker-end="url(#arrow-emerald)" />
+
+                <!-- GPU Node 2: flattenScene & SSBO -->
+                <g class="svg-node" onclick="inspectPipelineNode('ssbo')">
+                  <rect x="234" y="45" width="185" height="86" rx="10" fill="#161b22" stroke="#38bdf8" stroke-width="1.5" />
+                  <text x="326" y="68" text-anchor="middle" fill="#38bdf8" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="bold">flattenScene() → SSBO</text>
+                  <text x="326" y="85" text-anchor="middle" fill="#cbd5e1" font-family="JetBrains Mono, monospace" font-size="9.5">336 B/shape × 512 max</text>
+                  <text x="326" y="101" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono, monospace" font-size="9.5">Depth-3 Stack • uImg EDT</text>
+                  <text x="326" y="118" text-anchor="middle" fill="#38bdf8" font-family="JetBrains Mono, monospace" font-size="9">[Click Details]</text>
+                </g>
+
+                <path d="M 419 88 L 448 88" stroke="#38bdf8" stroke-width="2" fill="none" marker-end="url(#arrow-sky)" />
+
+                <!-- GPU Node 3: pathtracer.comp -->
+                <g class="svg-node" onclick="inspectPipelineNode('pathtracer')">
+                  <rect x="454" y="45" width="195" height="86" rx="10" fill="#161b22" stroke="#38bdf8" stroke-width="1.5" />
+                  <text x="551" y="68" text-anchor="middle" fill="#38bdf8" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="bold">pathtracer.comp</text>
+                  <text x="551" y="85" text-anchor="middle" fill="#cbd5e1" font-family="JetBrains Mono, monospace" font-size="9.5">8×8×1 Compute Groups</text>
+                  <text x="551" y="101" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono, monospace" font-size="9.5">Model PBR / 8-Bounce MC</text>
+                  <text x="551" y="118" text-anchor="middle" fill="#38bdf8" font-family="JetBrains Mono, monospace" font-size="9">[Click Details]</text>
+                </g>
+
+                <path d="M 649 88 L 678 88" stroke="#38bdf8" stroke-width="2" fill="none" marker-end="url(#arrow-sky)" />
+
+                <!-- GPU Node 4: display.frag -->
+                <g class="svg-node" onclick="inspectPipelineNode('display')">
+                  <rect x="684" y="45" width="166" height="86" rx="10" fill="#161b22" stroke="#38bdf8" stroke-width="1.5" />
+                  <text x="767" y="68" text-anchor="middle" fill="#38bdf8" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="bold">display.frag</text>
+                  <text x="767" y="85" text-anchor="middle" fill="#cbd5e1" font-family="JetBrains Mono, monospace" font-size="9.5">5×5 Bilateral Denoise</text>
+                  <text x="767" y="101" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono, monospace" font-size="9.5">ACES Filmic + Gamma</text>
+                  <text x="767" y="118" text-anchor="middle" fill="#38bdf8" font-family="JetBrains Mono, monospace" font-size="9">[Click Details]</text>
+                </g>
+
+                <!-- CPU Node 2: pickRayCpu -->
+                <g class="svg-node" onclick="inspectPipelineNode('cpupick')">
+                  <rect x="234" y="201" width="185" height="86" rx="10" fill="#161b22" stroke="#34d399" stroke-width="1.5" />
+                  <text x="326" y="224" text-anchor="middle" fill="#34d399" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="bold">pickRayCpu()</text>
+                  <text x="326" y="241" text-anchor="middle" fill="#cbd5e1" font-family="JetBrains Mono, monospace" font-size="9.5">160-Step Sphere Trace</text>
+                  <text x="326" y="257" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono, monospace" font-size="9.5">Viewport Hit &amp; Gizmos</text>
+                  <text x="326" y="274" text-anchor="middle" fill="#34d399" font-family="JetBrains Mono, monospace" font-size="9">[Click Details]</text>
+                </g>
+
+                <path d="M 419 244 L 448 244" stroke="#34d399" stroke-width="2" fill="none" marker-end="url(#arrow-emerald)" />
+
+                <!-- CPU Node 3: Surface Nets -->
+                <g class="svg-node" onclick="inspectPipelineNode('surfacenets')">
+                  <rect x="454" y="201" width="195" height="86" rx="10" fill="#161b22" stroke="#34d399" stroke-width="1.5" />
+                  <text x="551" y="224" text-anchor="middle" fill="#34d399" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="bold">Surface Nets Mesher</text>
+                  <text x="551" y="241" text-anchor="middle" fill="#cbd5e1" font-family="JetBrains Mono, monospace" font-size="9.5">Parallel Worker Threads</text>
+                  <text x="551" y="257" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono, monospace" font-size="9.5">Upgrading → QEF ADC</text>
+                  <text x="551" y="274" text-anchor="middle" fill="#34d399" font-family="JetBrains Mono, monospace" font-size="9">[Click Details]</text>
+                </g>
+
+                <path d="M 649 244 L 678 244" stroke="#34d399" stroke-width="2" fill="none" marker-end="url(#arrow-emerald)" />
+
+                <!-- CPU Node 4: Mesh Export -->
+                <g class="svg-node" onclick="inspectPipelineNode('export')">
+                  <rect x="684" y="201" width="166" height="86" rx="10" fill="#161b22" stroke="#34d399" stroke-width="1.5" />
+                  <text x="767" y="224" text-anchor="middle" fill="#34d399" font-family="JetBrains Mono, monospace" font-size="10.5" font-weight="bold">Production Export</text>
+                  <text x="767" y="241" text-anchor="middle" fill="#cbd5e1" font-family="JetBrains Mono, monospace" font-size="9.5">.GLB / .OBJ / .STL</text>
+                  <text x="767" y="257" text-anchor="middle" fill="#94a3b8" font-family="JetBrains Mono, monospace" font-size="9.5">LODs + Baked PBR Maps</text>
+                  <text x="767" y="274" text-anchor="middle" fill="#34d399" font-family="JetBrains Mono, monospace" font-size="9">[Click Details]</text>
+                </g>
+              </svg>
+            </div>
+
+            <!-- Interactive Node Inspector Readout -->
+            <div id="pipeline-inspector-box" class="rounded-xl border border-sky-500/30 bg-canvas/90 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div id="pipeline-node-title" class="font-mono text-xs font-bold text-sky-300">NODE: pathtracer.comp (901 LOC GLSL 4.6 Compute Shader)</div>
+                <p id="pipeline-node-desc" class="mt-1 text-xs text-slate-300 leading-relaxed">
+                  Dispatches 8×8×1 workgroups into an RGBA32F accumulation buffer. Supports deterministic 1-sample Studio PBR in Model Mode (60 FPS) and progressive 8-bounce Monte Carlo path tracing with 2×2 checkerboard tiling, thin-lens DoF, dielectric refraction, and 1-tap SSS in Render Mode.
+                </p>
+              </div>
+              <span id="pipeline-node-file" class="shrink-0 rounded-lg border border-border bg-surface px-3 py-1.5 font-mono text-[11px] text-amber-300">native/shaders/pathtracer.comp</span>
+            </div>
+          </div>
+
+          <!-- ========================================================= -->
+          <!-- HIRING & COLLABORATION BRIEF + BUILD QUICKSTART           -->
+          <!-- ========================================================= -->
+          <div class="rounded-2xl border border-emerald-500/35 bg-gradient-to-br from-emerald-950/25 via-surface to-sky-950/20 p-6 sm:p-8 space-y-6">
+            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border/70 pb-4">
+              <div>
+                <div class="font-mono text-xs uppercase tracking-wider text-emerald-400">Developer Recruitment &amp; Collaboration Brief</div>
+                <h3 class="text-xl sm:text-2xl font-extrabold text-white mt-1">Open Graphics Engineering Roles &amp; Build Quickstart</h3>
+              </div>
+              <button onclick="openApplyModal()" class="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 transition-colors">
+                <span>Apply / Discuss Role</span>
+              </button>
+            </div>
+
+            <!-- Engagement Models -->
+            <div class="grid gap-3 sm:grid-cols-3 text-xs">
+              <div class="rounded-xl border border-border bg-canvas/90 p-4 space-y-1.5">
+                <div class="font-mono text-[11px] text-emerald-400">MODEL A • MILESTONE BOUNTIES</div>
+                <div class="font-bold text-white text-sm">Scoped Feature Contracts</div>
+                <p class="text-slate-400 leading-relaxed">Fixed-scope deliverables (e.g., Adaptive Dual Contouring QEF mesher, LBVH GPU acceleration, or FK Kinematics hierarchy) with clear acceptance specs.</p>
+              </div>
+              <div class="rounded-xl border border-border bg-canvas/90 p-4 space-y-1.5">
+                <div class="font-mono text-[11px] text-sky-400">MODEL B • PART-TIME R&amp;D</div>
+                <div class="font-bold text-white text-sm">Graphics / Engine Engineer</div>
+                <p class="text-slate-400 leading-relaxed">Flexible weekly collaboration focused on GLSL compute shader optimization, procedural weathering materials, and PBR baking pipelines.</p>
+              </div>
+              <div class="rounded-xl border border-border bg-canvas/90 p-4 space-y-1.5">
+                <div class="font-mono text-[11px] text-amber-400">MODEL C • CO-BUILDER</div>
+                <div class="font-bold text-white text-sm">Long-Term Technical Partner</div>
+                <p class="text-slate-400 leading-relaxed">Revenue-share / equity partnership shipping BlendRay Pro as a commercial indie perpetual-license tool for game devs and 3D artists.</p>
+              </div>
+            </div>
+
+            <!-- Build Quickstart Box -->
+            <div class="rounded-xl border border-border bg-canvas p-4 space-y-2.5">
+              <div class="flex items-center justify-between">
+                <span class="font-mono text-xs font-semibold text-sky-300">Zero-Bloat Native Build Quickstart (Windows / MinGW-w64 UCRT + Ninja)</span>
+                <button onclick="copyBuildSnippet()" class="rounded border border-border bg-surface px-2.5 py-1 font-mono text-[11px] text-slate-300 hover:border-sky-400 hover:text-sky-300 transition-colors">
+                  Copy Commands
+                </button>
+              </div>
+              <pre id="build-quickstart-code"><code># Dependencies (GLFW 3.4, Dear ImGui v1.91.8, stb) are auto-fetched via CMake FetchContent
+cd G:\RayField\native
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+./build/BlendRay.exe</code></pre>
+            </div>
+
+            <!-- 6 Specific Engineering Tracks -->
+            <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+              <div class="rounded-xl border border-border bg-canvas/90 p-4 space-y-1.5">
+                <div class="font-bold text-sky-300 text-sm">Dual Contouring &amp; QEF Mesher</div>
+                <p class="text-slate-400 leading-relaxed">Upgrade Surface Nets to Adaptive Dual Contouring with SVD/QEF sharp-edge preservation, Garland-Heckbert decimation, and automated LODs.</p>
+              </div>
+              <div class="rounded-xl border border-border bg-canvas/90 p-4 space-y-1.5">
+                <div class="font-bold text-emerald-300 text-sm">BVH &amp; GPU Culling Acceleration</div>
+                <p class="text-slate-400 leading-relaxed">Replace linear per-pixel SSBO iteration (<code>MAX_GPU_SHAPES = 512</code>) with a GPU LBVH / spatial grid to scale scenes to thousands of strokes at 60+ FPS.</p>
+              </div>
+              <div class="rounded-xl border border-border bg-canvas/90 p-4 space-y-1.5">
+                <div class="font-bold text-amber-300 text-sm">UV-Less Procedural Shaders</div>
+                <p class="text-slate-400 leading-relaxed">Implement 6-tap Laplacian curvature edge wear, cavity dirt, procedural CSG weld seams, and multi-step random-walk SSS in GLSL.</p>
+              </div>
+              <div class="rounded-xl border border-border bg-canvas/90 p-4 space-y-1.5">
+                <div class="font-bold text-purple-300 text-sm">FK Kinematics &amp; Subgroup CSG</div>
+                <p class="text-slate-400 leading-relaxed">Expand group flattening beyond depth 3 to support articulated Forward Kinematics joints, custom pivots, and full subgroup boolean trees.</p>
+              </div>
+              <div class="rounded-xl border border-border bg-canvas/90 p-4 space-y-1.5">
+                <div class="font-bold text-cyan-300 text-sm">Native <code>.blendray</code> JSON &amp; AI Pipeline</div>
+                <p class="text-slate-400 leading-relaxed">Build clean scene serialization and a deterministic C++ geometry validator for structured AI-generated game asset schematics.</p>
+              </div>
+              <div class="rounded-xl border border-border bg-canvas/90 p-4 space-y-1.5">
+                <div class="font-bold text-rose-300 text-sm">Tactile Viewport Gizmos</div>
+                <p class="text-slate-400 leading-relaxed">Implement virtual-trackball surface-drag rotation, surface-sliding move tools, <code>Shift+Gizmo</code> array duplicates, and multi-tab workspaces.</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ========================================================= -->
+        <!-- DOCUMENT 1: ARCHITECTURE.md                               -->
+        <!-- ========================================================= -->
+        <section id="doc-arch" class="doc-section space-y-8" data-title="ARCHITECTURE.md">
+          <div class="border-b border-border pb-6">
+            <div class="flex flex-wrap items-center gap-2 text-xs font-mono text-sky-400 mb-2">
+              <span class="rounded bg-sky-500/10 px-2 py-0.5 border border-sky-500/20">PHASE 0 AUDIT</span>
+              <span>•</span>
+              <span>G:\RayField\native\</span>
+              <span>•</span>
+              <span>~5,960 LOC</span>
+            </div>
+            <h1 class="text-3xl font-extrabold tracking-tight text-white sm:text-4xl">ARCHITECTURE.md — Technical Baseline</h1>
+            <p class="mt-3 text-slate-400 leading-relaxed">
+              Full technical baseline of the native <strong>BlendRay</strong> repository captured during Phase 0 prior to active feature implementation. Documents the C++20 / OpenGL 4.6 compute path tracer, dual GPU/CPU SDF evaluation paths, SSBO memory layout, UI architecture, and root-cause defect audit.
+            </p>
+          </div>
+
+          <!-- 1. Repository Layout & Build System -->
+          <div class="rounded-xl border border-border bg-surface p-6 space-y-4">
+            <h2 class="text-xl font-bold text-white flex items-center gap-2">
+              <span class="text-sky-400 font-mono">1.</span> Repository Layout & Build System
+            </h2>
+            <div class="grid gap-4 sm:grid-cols-2">
+              <div class="rounded-lg border border-border bg-canvas p-4 space-y-2">
+                <div class="text-xs font-mono uppercase tracking-wider text-sky-400">Active Native App (G:\RayField\native\)</div>
+                <ul class="space-y-1.5 text-sm text-slate-300">
+                  <li>• <strong>Build Config:</strong> <code>CMakeLists.txt</code> (93 LOC) — CMake 3.20+ / Ninja Release (<code>-O3 -DNDEBUG</code>)</li>
+                  <li>• <strong>Compiler:</strong> MinGW-w64 UCRT <code>g++</code> (<code>C++20</code>, static runtime linkage)</li>
+                  <li>• <strong>Core / Platform:</strong> <code>main.cpp</code>, <code>gl_loader.h</code>, <code>math3d.h</code></li>
+                  <li>• <strong>Scene & Library:</strong> <code>scene.h</code>, <code>schematics.h/.cpp</code>, <code>textures.h/.cpp</code></li>
+                  <li>• <strong>Renderer & Export:</strong> <code>renderer.h/.cpp</code>, <code>exporter.h/.cpp</code></li>
+                  <li>• <strong>Studio UI & Gizmos:</strong> <code>ui.h</code>, <code>ui.cpp</code></li>
+                  <li>• <strong>Shaders:</strong> <code>pathtracer.comp</code> (901 LOC), <code>display.vert</code>, <code>display.frag</code></li>
+                </ul>
+              </div>
+              <div class="rounded-lg border border-border bg-canvas p-4 space-y-2">
+                <div class="text-xs font-mono uppercase tracking-wider text-emerald-400">Dependencies & Hardware Hints</div>
+                <ul class="space-y-1.5 text-sm text-slate-300">
+                  <li>• <strong>Version Control:</strong> Currently not a Git repository (<code>git init</code> required in Phase 1).</li>
+                  <li>• <strong>GLFW 3.4:</strong> Fetched via CMake <code>FetchContent</code> (shallow clone).</li>
+                  <li>• <strong>Dear ImGui v1.91.8:</strong> Compiled into static <code>imgui_lib</code> (GLFW + OpenGL3 backends).</li>
+                  <li>• <strong>stb Libraries:</strong> <code>stb_image.h</code> (<code>textures.cpp</code>) & <code>stb_image_write.h</code> (<code>renderer.cpp</code>).</li>
+                  <li>• <strong>Win32 System Libs:</strong> <code>opengl32</code>, <code>comdlg32</code>, <code>gdi32</code>, <code>user32</code>, <code>shell32</code>, <code>dwmapi</code>.</li>
+                  <li>• <strong>Discrete GPU Exports:</strong> <code>NvOptimusEnablement = 1</code> & <code>AmdPowerXpressRequestHighPerformance = 1</code>.</li>
+                  <li>• <strong>Legacy Web Prototype:</strong> <code>G:\RayField\src\</code> (Vite 6.2 + Vitest 3.0 WebGL2) kept untouched.</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2. Dual SDF Evaluation Path & 14 Primitives -->
+          <div class="rounded-xl border border-border bg-surface p-6 space-y-4">
+            <h2 class="text-xl font-bold text-white flex items-center gap-2">
+              <span class="text-sky-400 font-mono">2.</span> Dual SDF Evaluation Path (GPU Compute vs CPU Mirror)
+            </h2>
+            <p class="text-sm text-slate-300">
+              BlendRay evaluates Signed Distance Fields in two places: <strong>GPU Compute Shader</strong> (<code>pathtracer.comp</code> for rendering, shadows, AO, normals, progressive path tracing) and <strong>CPU Mirror</strong> (<code>exporter.cpp</code> for viewport <code>pickRayCpu</code> and multi-threaded Surface Nets mesh extraction <code>buildMeshMultiThreaded</code>).
+            </p>
+            <div class="overflow-x-auto rounded-lg border border-border">
+              <table>
+                <thead>
+                  <tr>
+                    <th>ID</th>
+                    <th>Enum (`ShapeType`)</th>
+                    <th>GPU (`pathtracer.comp`)</th>
+                    <th>CPU (`exporter.cpp`)</th>
+                    <th>Technical Notes</th>
+                  </tr>
+                </thead>
+                <tbody class="text-slate-300">
+                  <tr><td class="font-mono text-sky-400">0</td><td><code>SHAPE_SPHERE</code></td><td>Exact sphere / L-norm superellipsoid</td><td>Matches GPU</td><td><code>spherePower</code>, <code>* 0.72</code> bound</td></tr>
+                  <tr><td class="font-mono text-sky-400">1</td><td><code>SHAPE_BOX</code></td><td>Exact rounded box (<code>rnd</code>)</td><td>Matches GPU</td><td>Analytical box SDF</td></tr>
+                  <tr><td class="font-mono text-sky-400">2</td><td><code>SHAPE_TORUS</code></td><td>Exact torus (<code>size.x</code> R, <code>size.y</code> r)</td><td>Matches GPU</td><td>Major/minor radii</td></tr>
+                  <tr><td class="font-mono text-sky-400">3</td><td><code>SHAPE_CYLINDER</code></td><td>Exact cylinder (<code>size.x</code> r, <code>size.y</code> h)</td><td>Matches GPU</td><td><code>rnd</code> bevel currently ignored</td></tr>
+                  <tr><td class="font-mono text-sky-400">4</td><td><code>SHAPE_CAPSULE</code></td><td>Exact vertical capsule</td><td>Matches GPU</td><td>Hemisphere caps</td></tr>
+                  <tr><td class="font-mono text-sky-400">5</td><td><code>SHAPE_IMAGE</code></td><td>2D EDT <code>uImg</code> extrusion + <code>rnd</code></td><td class="text-amber-400">Plain box fallback</td><td>CPU discards EDT float buffer</td></tr>
+                  <tr><td class="font-mono text-sky-400">6</td><td><code>SHAPE_CONE</code></td><td>Exact IQ cone + <code>rnd</code></td><td>Matches GPU</td><td>Bounded cone primitive</td></tr>
+                  <tr><td class="font-mono text-sky-400">7</td><td><code>SHAPE_ELLIPSOID</code></td><td>IQ gradient-normalized ellipsoid</td><td>Matches GPU</td><td>Scale-compensated bound</td></tr>
+                  <tr><td class="font-mono text-sky-400">8</td><td><code>SHAPE_HEXPRISM</code></td><td>Exact hex prism + <code>rnd</code></td><td>Matches GPU</td><td>6-sided prism</td></tr>
+                  <tr><td class="font-mono text-sky-400">9</td><td><code>SHAPE_PYRAMID</code></td><td>Exact IQ pyramid</td><td>Matches GPU</td><td>4-sided base</td></tr>
+                  <tr><td class="font-mono text-sky-400">10</td><td><code>SHAPE_TEXT</code></td><td>Win32 GDI → 2D EDT <code>uImg</code> extrusion</td><td class="text-amber-400">Plain box fallback</td><td>6 Windows font faces</td></tr>
+                  <tr><td class="font-mono text-sky-400">11</td><td><code>SHAPE_GROUP</code></td><td>Flattened <code>OP_BEGIN/END_GROUP (98/99)</code></td><td>Matches GPU</td><td><code>flattenScene</code> caps at <code>depth >= 3</code></td></tr>
+                  <tr><td class="font-mono text-sky-400">12</td><td><code>SHAPE_CURVE</code></td><td>3-pt analytical cubic-root; 4–8 pt Catmull-Rom cubic Bezier</td><td class="text-amber-400">Omits Lipschitz slope factor</td><td>12-bracket + 4 Newton-Raphson</td></tr>
+                  <tr><td class="font-mono text-sky-400">13</td><td><code>SHAPE_TRAPEZOID</code></td><td>2D convex 4-vertex CCW polygon + <code>rnd</code></td><td>Matches GPU</td><td><code>trapTopWidth</code>, <code>trapTopOffset</code></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- 3. CSG, Modifiers & Renderer Pipeline -->
+          <div class="grid gap-6 md:grid-cols-2">
+            <div class="rounded-xl border border-border bg-surface p-6 space-y-3">
+              <h3 class="text-lg font-bold text-white"><span class="text-sky-400 font-mono">3.</span> CSG Operators & Domain Modifiers</h3>
+              <ul class="space-y-2 text-sm text-slate-300">
+                <li>• <strong>CSG Ops:</strong> <code>CSG_UNION (0)</code>, <code>CSG_SUBTRACT (1)</code>, <code>CSG_INTERSECT (2)</code> with polynomial smooth min/max (<code>k</code>) or GPU-only 45° <code>chamfer</code>, plus <code>CSG_PAINT (3)</code> (material-only smoothstep blend).</li>
+                <li>• <strong>Group Stack:</strong> Depth-4 stack (<code>stk[4]</code>) in <code>pathtracer.comp</code> and <code>exporter.cpp</code>.</li>
+                <li>• <strong>Domain Modifiers:</strong> World-space mirror (<code>abs(pp)</code>), Radial array (around world Y), World-to-local rotation, Clamped Linear array (2–12 instances), Taper (<code>q.xz /= sT</code>), Twist (local Y), Bend (local Z), Shell (<code>abs(d) - shell</code>), and Cylindrical Hole.</li>
+                <li>• <strong>Bounding Sphere Culling:</strong> <code>estimateBoundR()</code> skips <code>CSG_UNION</code> & <code>CSG_PAINT</code> outside <code>r + k + margin</code>. Disabled (<code>1e5f</code>) when arrays or non-rigid deformations are active.</li>
+                <li>• <strong>2D EDT Pipeline:</strong> Felzenszwalb-Huttenlocher separable 1D/2D EDT at <code>256×256</code> uploaded to <code>GL_R16F</code> <code>uImg</code> (8 slots) + 16-pass RGB dilation into <code>uCol</code>.</li>
+              </ul>
+            </div>
+
+            <div class="rounded-xl border border-border bg-surface p-6 space-y-3">
+              <h3 class="text-lg font-bold text-white"><span class="text-sky-400 font-mono">4.</span> Renderer & Path Tracer Specs</h3>
+              <ul class="space-y-2 text-sm text-slate-300">
+                <li>• <strong>Compute Dispatch:</strong> <code>pathtracer.comp</code> in <code>8×8×1</code> workgroups writing to <code>GL_RGBA32F</code> <code>m_accumTex</code>.</li>
+                <li>• <strong>Scene SSBO:</strong> Binding <code>1</code>, <code>MAX_GPU_SHAPES = 512</code>, <code>GpuShape</code> = <strong>21 × vec4 = 336 bytes</strong> (172,032 bytes total).</li>
+                <li>• <strong>Model Mode (<code>uModelMode == 1</code>):</strong> 1-sample deterministic studio PBR (3-point key/fill/rim + 24-step <code>softShadow</code> + 4-tap <code>calcAO</code> + 3-softbox reflections + single-refraction glass preview).</li>
+                <li>• <strong>Render Mode (<code>uModelMode == 0</code>):</strong> Up to 8 bounces, thin-lens DoF, PCG PRNG, stochastic clearcoat, dielectric refraction, direct sun NEE, 1-tap thickness SSS, Russian roulette (<code>b >= 3</code>), and <strong>2×2 checkerboard tiling</strong> for progressive samples.</li>
+                <li>• <strong>Display Pass:</strong> 5×5 bilateral denoiser (<code>uDenoise</code>), ACES filmic tone map, and <code>1/2.2</code> gamma.</li>
+              </ul>
+            </div>
+          </div>
+
+          <!-- 5. Known Defects & Phase 0 Baseline -->
+          <div class="rounded-xl border border-rose-500/30 bg-rose-950/10 p-6 space-y-4">
+            <h3 class="text-lg font-bold text-rose-300"><span class="font-mono">5.</span> Known Defects & Phase 0 Hardware Baseline</h3>
+            <div class="grid gap-4 md:grid-cols-2 text-sm text-slate-300">
+              <div class="rounded-lg border border-border bg-canvas p-4">
+                <div class="font-semibold text-rose-300 mb-1">Defect #1: Zigzag Wood Grain & UV Seams</div>
+                <p class="text-xs text-slate-400 leading-relaxed">
+                  In <code>textures.cpp:43-73</code>, <code>fbm(u*4, v*14)</code> multiplies by <code>4.5 * pi</code> (~14.14 rad) inside <code>sin()</code>, folding phase rapidly across pixels into zigzag aliasing. Non-periodic <code>hash21</code> causes wrap seams under <code>GL_REPEAT</code>.
+                </p>
+              </div>
+              <div class="rounded-lg border border-border bg-canvas p-4">
+                <div class="font-semibold text-rose-300 mb-1">Defect #2: HiDPI Clipped Export Button</div>
+                <p class="text-xs text-slate-400 leading-relaxed">
+                  In <code>ui.cpp:1108-1122</code>, the top-right pill hardcodes <code>disp.x - 220.0f</code> in unscaled pixels while fonts scale with <code>uiScale</code>, clipping the <code>Export</code> button on 2560×1440 / 3840×2160 HiDPI displays.
+                </p>
+              </div>
+            <div class="flex flex-wrap items-center gap-3 pt-2 text-xs font-mono text-slate-400">
+              <span class="rounded border border-border bg-canvas px-3 py-1.5">GPU: <strong class="text-white">AMD Radeon RX 7600</strong></span>
+              <span class="rounded border border-border bg-canvas px-3 py-1.5">Display: <strong class="text-white">3840×2160 / 2560×1440 HiDPI</strong></span>
+              <span class="rounded border border-border bg-canvas px-3 py-1.5">Default Render Scale: <strong class="text-white">75% (0.5x Interactive)</strong></span>
+              <span class="rounded border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-emerald-300">Model Mode: <strong>60 FPS Locked</strong></span>
+              <span class="rounded border border-sky-500/40 bg-sky-500/10 px-3 py-1.5 text-sky-300">Render Mode: <strong>2×2 Checkerboard Progressive (8 Bounces)</strong></span>
+            </div>
+          </div>
+        </section>
+
+        <!-- ========================================================= -->
+        <!-- DOCUMENT 2: SDF_CSG_FEATURE_WISHLIST.md                   -->
+        <!-- ========================================================= -->
+        <section id="doc-wishlist" class="doc-section space-y-6" data-title="SDF_CSG_FEATURE_WISHLIST.md">
+          <div class="border-b border-border pb-6">
+            <div class="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <div class="flex items-center gap-2 text-xs font-mono text-emerald-400 mb-2">
+                  <span class="rounded bg-emerald-500/10 px-2 py-0.5 border border-emerald-500/20">40-ITEM ROADMAP</span>
+                  <span>•</span>
+                  <span>INTERACTIVE PROGRESS TRACKER</span>
+                </div>
+                <h1 class="text-3xl font-extrabold tracking-tight text-white sm:text-4xl">SDF & CSG Feature Wishlist (40 Items)</h1>
+              </div>
+              <button id="reset-checklist-btn" class="rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-mono text-slate-400 hover:border-rose-500/50 hover:text-rose-300 transition-colors">
+                Reset Progress
+              </button>
+            </div>
+            <p class="mt-3 text-slate-400">
+              Complete 40-feature specification designed to bring magicaCSG-level speed and precision to BlendRay's native C++20 / OpenGL 4.6 compute engine. Progress is persisted automatically in <code>localStorage</code>.
+            </p>
+
+            <!-- Live Progress Bar -->
+            <div class="mt-5 rounded-xl border border-border bg-surface p-4">
+              <div class="flex items-center justify-between text-xs font-mono mb-2">
+                <span class="text-slate-300">Implementation Completion</span>
+                <span id="wishlist-progress-text" class="font-bold text-emerald-400">0 / 40 Completed (0%)</span>
+              </div>
+              <div class="h-2.5 w-full overflow-hidden rounded-full bg-canvas border border-border">
+                <div id="wishlist-progress-bar" class="h-full w-0 bg-gradient-to-r from-sky-500 to-emerald-400 transition-all duration-300"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Wishlist Categories Container (Populated cleanly via JS for state persistence) -->
+          <div id="wishlist-container" class="space-y-6"></div>
+        </section>
+
+        <!-- ========================================================= -->
+        <!-- DOCUMENT 3: IMPLEMENTATION_ROADMAP.md                     -->
+        <!-- ========================================================= -->
+        <section id="doc-roadmap" class="doc-section space-y-6" data-title="IMPLEMENTATION_ROADMAP.md">
+          <div class="border-b border-border pb-6">
+            <div class="flex items-center gap-2 text-xs font-mono text-amber-400 mb-2">
+              <span class="rounded bg-amber-500/10 px-2 py-0.5 border border-amber-500/20">EXECUTION PLAN</span>
+              <span>•</span>
+              <span>5 PHASES + COMMERCIAL STRATEGY</span>
+            </div>
+            <h1 class="text-3xl font-extrabold tracking-tight text-white sm:text-4xl">Master Implementation Roadmap</h1>
+            <p class="mt-3 text-slate-400">
+              Sequenced 5-phase engineering execution plan ordered by architectural dependency, risk isolation, and commercial impact.
+            </p>
+
+            <!-- Phase Filter Pills -->
+            <div class="mt-5 flex flex-wrap gap-2" id="phase-filters">
+              <button data-phase="all" class="phase-filter-btn active rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-300">All Phases</button>
+              <button data-phase="p1" class="phase-filter-btn rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-surfaceHover">Phase 0–1: Stability & Gizmos</button>
+              <button data-phase="p2" class="phase-filter-btn rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-surfaceHover">Phase 2: Precision CSG & Curves</button>
+              <button data-phase="p3" class="phase-filter-btn rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-surfaceHover">Phase 3: Hierarchies & FK</button>
+              <button data-phase="p4" class="phase-filter-btn rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-surfaceHover">Phase 4: Pro Shaders & Export</button>
+              <button data-phase="p5" class="phase-filter-btn rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-surfaceHover">Phase 5: Commercial & AI</button>
+            </div>
+          </div>
+
+          <div class="space-y-6" id="roadmap-phases">
+            <!-- Phase 0-1 -->
+            <div class="roadmap-card rounded-xl border border-border bg-surface p-6 space-y-4" data-phase="p1">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="text-xl font-bold text-white"><span class="font-mono text-amber-400">Phase 0–1:</span> Stability, JSON Persistence & Viewport Ergonomics</h2>
+                <span class="rounded bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-0.5 font-mono text-xs text-emerald-400">LOW RISK / HIGH VELOCITY</span>
+              </div>
+              <p class="text-sm text-slate-300">Establish repository safety, resolve Phase 0 defects, introduce native <code>.blendray</code> JSON save/load, and deliver immediate tactile gizmo upgrades.</p>
+              <ul class="grid gap-3 sm:grid-cols-2 text-sm text-slate-300">
+                <li class="rounded-lg border border-border bg-canvas p-3"><strong>Git & Defect Fixes:</strong> Initialize Git repo with clean <code>.gitignore</code>; fix HiDPI <code>Export</code> button clipping in <code>ui.cpp</code>; fix periodic FBM wood grain aliasing in <code>textures.cpp</code>.</li>
+                <li class="rounded-lg border border-border bg-canvas p-3"><strong>Native <code>.blendray</code> JSON Format:</strong> Full scene serialization (camera, bookmarks, materials, hierarchical nodes, splines) serving both user Save/Open and future AI schematic ingestion.</li>
+                <li class="rounded-lg border border-border bg-canvas p-3"><strong>Tactile Viewport Transforms:</strong> Surface-Drag Free Rotation (virtual trackball on mesh surface), Free Move Tool (surface sliding with normal alignment), and <code>Ctrl+D</code> / <code>Shift+Gizmo</code> Array Duplicates.</li>
+                <li class="rounded-lg border border-border bg-canvas p-3"><strong>Precision Alignment & Modes:</strong> Stroke-Level Local Transform Mode, Scale Distance Transform Mode, Copy/Paste Transforms, Axis/Origin Alignment, and <code>[Replace]</code> selection toggle.</li>
+              </ul>
+            </div>
+
+            <!-- Phase 2 -->
+            <div class="roadmap-card rounded-xl border border-border bg-surface p-6 space-y-4" data-phase="p2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="text-xl font-bold text-white"><span class="font-mono text-amber-400">Phase 2:</span> Geometry & Precision CSG Sync (GPU ↔ CPU)</h2>
+                <span class="rounded bg-amber-500/10 border border-amber-500/20 px-2.5 py-0.5 font-mono text-xs text-amber-400">DUAL PARITY REQUIRED</span>
+              </div>
+              <p class="text-sm text-slate-300">Expand primitive vocabulary and hard-surface CSG operators while enforcing mathematical parity between <code>pathtracer.comp</code> and <code>exporter.cpp</code>.</p>
+              <ul class="grid gap-3 sm:grid-cols-2 text-sm text-slate-300">
+                <li class="rounded-lg border border-border bg-canvas p-3"><strong>Groove / Chamfer / Avoid Blend:</strong> Port 45° chamfer union/subtract to CPU <code>combCpu</code> and <code>OP_END_GROUP</code>; add fixed-width <code>opGroove</code> and an <code>avoidBlend</code> bitmask to prevent unwanted melting.</li>
+                <li class="rounded-lg border border-border bg-canvas p-3"><strong>Variable Fillet Bezier & Snapping:</strong> Sync Lipschitz slope factors between GPU/CPU; support per-control-point fillet radii <code>cr[i]</code> and snapping to grid, surfaces, or neighbor control points.</li>
+                <li class="rounded-lg border border-border bg-canvas p-3"><strong>New Primitives & Profiles:</strong> Circle Family SDF (disk, annulus, arc, pie), Triangle Variants (equilateral, right, wedge), Advanced Truncated Cone (frustum), and Curved/Centered Line Taper.</li>
+                <li class="rounded-lg border border-border bg-canvas p-3"><strong>Creation & Scene UX:</strong> Stroke Brush (surface click-and-drag creation), Viewport Drag-and-Drop ghost previews, Layer/Stroke visibility & soloing, Tagging/Search, and Multi-Project Tabs.</li>
+              </ul>
+            </div>
+
+            <!-- Phase 3 -->
+            <div class="roadmap-card rounded-xl border border-border bg-surface p-6 space-y-4" data-phase="p3">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="text-xl font-bold text-white"><span class="font-mono text-amber-400">Phase 3:</span> Hierarchical Systems, Subgroup Booleans & FK Kinematics</h2>
+                <span class="rounded bg-purple-500/10 border border-purple-500/20 px-2.5 py-0.5 font-mono text-xs text-purple-400">DEEP ARCHITECTURE</span>
+              </div>
+              <p class="text-sm text-slate-300">Overcome the Phase 0 depth-3 flattening cap (<code>stk[4]</code>) to enable articulated characters, mechs, and complex modular assemblies.</p>
+              <ul class="grid gap-3 sm:grid-cols-2 text-sm text-slate-300">
+                <li class="rounded-lg border border-border bg-canvas p-3"><strong>Subgroup Booleans & Depth-8 Stack:</strong> Expand group stack from 4 to 8 levels; evaluate full <code>CSG_UNION</code>, <code>CSG_SUBTRACT</code>, and <code>CSG_INTERSECT</code> across entire subgroups.</li>
+                <li class="rounded-lg border border-border bg-canvas p-3"><strong>2D Subgroup SDF:</strong> Evaluate 2D child profiles on the XY plane as a unified 2D distance field before executing 3D Extrude, Revolve (lathe), or Spline Sweep.</li>
+                <li class="rounded-lg border border-border bg-canvas p-3"><strong>FK Kinematics & Custom Pivots:</strong> Add <code>pivotOffset</code> per node and hierarchical parent-child matrix propagation (<code>M_world = M_parent * M_local</code>) with viewport bone gizmos.</li>
+                <li class="rounded-lg border border-border bg-canvas p-3"><strong>Instancing & Advanced Repetition:</strong> Linked <code>SHAPE_INSTANCE</code> nodes, Nested Group Arrays (arrays of arrays), spiral/helical revolve controls, and custom-plane Mirroring.</li>
+              </ul>
+            </div>
+
+            <!-- Phase 4 -->
+            <div class="roadmap-card rounded-xl border border-border bg-surface p-6 space-y-4" data-phase="p4">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="text-xl font-bold text-white"><span class="font-mono text-amber-400">Phase 4:</span> Pro Materials, Volumetric SSS & Production Mesh Export</h2>
+                <span class="rounded bg-sky-500/10 border border-sky-500/20 px-2.5 py-0.5 font-mono text-xs text-sky-400">STUDIO RENDER & EXPORT</span>
+              </div>
+              <ul class="grid gap-3 sm:grid-cols-2 text-sm text-slate-300">
+                <li class="rounded-lg border border-border bg-canvas p-3"><strong>Dual & Scattering Materials:</strong> Exterior vs CSG-cut interior material blending, Stroke Color Opacity (X-ray / dielectric), and multi-step Random-Walk Subsurface Scattering.</li>
+                <li class="rounded-lg border border-border bg-canvas p-3"><strong>Inspection & Lighting:</strong> Real-time Slice / Cross-Section Plane with cap shading, 8 Camera Bookmarks + Orthographic projection, and Studio/HDRI Lighting Presets.</li>
+                <li class="rounded-lg border border-border bg-canvas p-3"><strong>Independent Volume Resolution:</strong> Per-group voxel grid density (<code>64³</code> to <code>512³</code>) focusing compute resolution on hero details.</li>
+                <li class="rounded-lg border border-border bg-canvas p-3"><strong>Production Exporter:</strong> Upgrade to Dual Contouring + QEF sharp-edge preservation, Quadric Edge Collapse decimation, Auto-LODs, and baked PBR maps (<code>.glb</code>/<code>.obj</code>/<code>.stl</code>).</li>
+              </ul>
+            </div>
+
+            <!-- Phase 5 -->
+            <div class="roadmap-card rounded-xl border border-border bg-surface p-6 space-y-4" data-phase="p5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2 class="text-xl font-bold text-white"><span class="font-mono text-amber-400">Phase 5:</span> Commercial Packaging & AI Schematic Generator</h2>
+                <span class="rounded bg-cyan-500/10 border border-cyan-500/20 px-2.5 py-0.5 font-mono text-xs text-cyan-400">MONETIZATION & SCALE</span>
+              </div>
+              <div class="grid gap-4 md:grid-cols-2 text-sm text-slate-300">
+                <div class="rounded-lg border border-border bg-canvas p-4 space-y-2">
+                  <div class="font-semibold text-amber-300">Commercial & Monetization Strategy</div>
+                  <p class="text-xs text-slate-400 leading-relaxed">
+                    <strong>Indie Perpetual License / Freemium Model:</strong> Free tier with core primitives and viewport modeling to drive organic adoption; <strong>Pro License (€35–€60 perpetual)</strong> unlocking Production Mesh Export (<code>.glb</code>/<code>.stl</code> + PBR baking), Dual/Scattering Materials, Independent Volume Resolution, and FK Kinematics. Target audiences: Concept Artists (fast topology-free blockouts), 3D Printing creators, and Indie Game Developers.
+                  </p>
+                </div>
+                <div class="rounded-lg border border-border bg-canvas p-4 space-y-2">
+                  <div class="font-semibold text-cyan-300">AI Schematic Generator Integration</div>
+                  <p class="text-xs text-slate-400 leading-relaxed">
+                    Leverage the native <code>.blendray</code> JSON format to generate structured, editable CSG schematics via a 3-stage LLM/VLM pipeline validated by deterministic C++ geometry checks—enabling batch prop variants and style-locked kitbashing for game studios.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ========================================================= -->
+        <!-- DOCUMENT 4: AGENT_WORKFLOW_AND_SHADER_GUARDRAILS.md       -->
+        <!-- ========================================================= -->
+        <section id="doc-guardrails" class="doc-section space-y-6" data-title="AGENT_WORKFLOW_AND_SHADER_GUARDRAILS.md">
+          <div class="border-b border-border pb-6">
+            <div class="flex items-center gap-2 text-xs font-mono text-rose-400 mb-2">
+              <span class="rounded bg-rose-500/10 px-2 py-0.5 border border-rose-500/20">SYSTEM CONSTITUTION</span>
+              <span>•</span>
+              <span>AI CODING RULES & QUOTA PROTECTION</span>
+            </div>
+            <h1 class="text-3xl font-extrabold tracking-tight text-white sm:text-4xl">Agent Workflow & Shader Guardrails</h1>
+            <p class="mt-3 text-slate-400">
+              Mandatory engineering rules governing every AI coding session on <code>G:\RayField\native\</code> to prevent silent shader desyncs, SSBO alignment bugs, and wasted quota.
+            </p>
+          </div>
+
+          <div class="space-y-6">
+            <div class="rounded-xl border border-rose-500/30 bg-surface p-6 space-y-3">
+              <h2 class="text-lg font-bold text-rose-300">Rule 1: The Golden Rule of Dual Parity (GPU ↔ CPU)</h2>
+              <p class="text-sm text-slate-300 leading-relaxed">
+                Every primitive SDF, CSG boolean operator (<code>comb</code>), group stack operation, or domain modifier added to <code>native/shaders/pathtracer.comp</code> <strong>MUST</strong> be mirrored in <code>native/src/exporter.cpp</code> (<code>evalShapeCpu</code>, <code>combCpu</code>, <code>estimateBoundR</code>) within the same commit. Viewport-only visual aids (e.g., Slice Plane, X-Ray Opacity) must be explicitly annotated with <code>// VIEWPORT-ONLY: Excluded from CPU exporter</code>.
+              </p>
+            </div>
+
+            <div class="rounded-xl border border-border bg-surface p-6 space-y-3">
+              <h2 class="text-lg font-bold text-white">Rule 2: SSBO Alignment & Memory Layout (<code>GpuShape</code>)</h2>
+              <ul class="space-y-2 text-sm text-slate-300">
+                <li>• <strong>Strict <code>std430</code> 16-Byte Alignment:</strong> <code>GpuShape</code> is packed into <code>21 × vec4 = 336 bytes</code> (<code>MAX_GPU_SHAPES = 512</code>). Never add bare <code>vec3</code>, <code>int</code>, or <code>bool</code> fields outside packed <code>vec4</code> slots.</li>
+                <li>• <strong>Exhaust Unused Components First:</strong> Utilize free <code>.w</code> or <code>.z</code> components in existing <code>vec4</code> registers before expanding struct size, and always update both C++ <code>struct GpuShape</code> and GLSL <code>struct GpuShape</code> simultaneously.</li>
+                <li>• <strong>Bounding Sphere Integrity:</strong> Any modifier or bevel that expands surface bounds (<code>shell</code>, <code>chamfer</code>, <code>taper</code>, <code>array</code>) must update <code>estimateBoundR()</code> in <code>scene.h</code> to prevent frustum/sphere culling artifacts.</li>
+              </ul>
+            </div>
+
+            <div class="rounded-xl border border-border bg-surface p-6 space-y-3">
+              <h2 class="text-lg font-bold text-white">Rule 3: Compute Shader Performance & Interactive Frame Budgets</h2>
+              <ul class="space-y-2 text-sm text-slate-300">
+                <li>• <strong>60+ FPS Model Mode Gate:</strong> Expensive multi-tap effects (6-tap Laplacian curvature wear, random-walk SSS) must provide a fast analytical approximation when <code>uModelMode == 1</code> and execute full fidelity when <code>uModelMode == 0</code>.</li>
+                <li>• <strong>Accumulation Reset Discipline:</strong> Any active gizmo drag, slider tweak, or camera orbit must set the scene dirty flag to reset <code>m_accumTex</code> cleanly without temporal ghosting.</li>
+                <li>• <strong>Undo Snapshot Granularity:</strong> Push snapshots onto <code>undoStack</code> once per completed user action (on mouse release), never per frame during continuous drags.</li>
+              </ul>
+            </div>
+
+            <div class="rounded-xl border border-border bg-surface p-6 space-y-3">
+              <h2 class="text-lg font-bold text-white">Rule 4: 5-Step Session Execution Protocol (Quota Efficiency)</h2>
+              <div class="grid gap-3 sm:grid-cols-5 text-xs">
+                <div class="rounded-lg border border-border bg-canvas p-3"><strong class="text-sky-400 block mb-1">1. Scope Lock</strong>Implement strictly ONE feature per prompt/session.</div>
+                <div class="rounded-lg border border-border bg-canvas p-3"><strong class="text-sky-400 block mb-1">2. Impact Map</strong>List exact files touched and check <code>GpuShape</code> impact.</div>
+                <div class="rounded-lg border border-border bg-canvas p-3"><strong class="text-sky-400 block mb-1">3. Math First</strong>Implement & verify SDF math before UI polish.</div>
+                <div class="rounded-lg border border-border bg-canvas p-3"><strong class="text-sky-400 block mb-1">4. Clean Build</strong>Verify zero C++ warnings & clean GLSL shader compile log.</div>
+                <div class="rounded-lg border border-border bg-canvas p-3"><strong class="text-sky-400 block mb-1">5. Git Commit</strong>Commit working milestone immediately for instant rollback.</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ========================================================= -->
+        <!-- DOCUMENT 5: GAME_PIPELINE_AND_EXPORT_SPEC.md              -->
+        <!-- ========================================================= -->
+        <section id="doc-game" class="doc-section space-y-6" data-title="GAME_PIPELINE_AND_EXPORT_SPEC.md">
+          <div class="border-b border-border pb-6">
+            <div class="flex items-center gap-2 text-xs font-mono text-purple-400 mb-2">
+              <span class="rounded bg-purple-500/10 px-2 py-0.5 border border-purple-500/20">PRODUCTION EXPORT</span>
+              <span>•</span>
+              <span>UNREAL ENGINE 5 • UNITY • GODOT 4</span>
+            </div>
+            <h1 class="text-3xl font-extrabold tracking-tight text-white sm:text-4xl">Game Pipeline & Production Export Spec</h1>
+            <p class="mt-3 text-slate-400">
+              Engineering contract transforming BlendRay's mathematical SDF scenes into clean, manifold, LOD-ready polygon assets with baked PBR maps.
+            </p>
+          </div>
+
+          <div class="grid gap-6 md:grid-cols-2">
+            <div class="rounded-xl border border-border bg-surface p-6 space-y-3">
+              <h2 class="text-lg font-bold text-white">1. Dual Contouring & QEF Sharp-Edge Extraction</h2>
+              <p class="text-sm text-slate-300 leading-relaxed">
+                Upgrades the baseline Surface Nets mesher to <strong>Adaptive Dual Contouring (ADC)</strong>. On every sign-changing voxel edge (<code>d0 * d1 <= 0</code>), exact intersection points <code>p_i</code> and SDF gradients <code>n_i = ∇d(p_i)</code> are sampled. Cell vertices minimize the Quadratic Error Function via SVD with eigenvalue truncation (<code>τ = 0.1</code>), preserving razor-sharp 90° mechanical edges, chamfers, and grooves without vertex overshoot.
+              </p>
+            </div>
+
+            <div class="rounded-xl border border-border bg-surface p-6 space-y-3">
+              <h2 class="text-lg font-bold text-white">2. QEM Decimation, Auto-LODs & UCX Collision</h2>
+              <ul class="space-y-2 text-sm text-slate-300">
+                <li>• <strong>Garland-Heckbert QEM Decimation:</strong> Reduces triangle count by 70–85% while weighting UV seams and sharp normal edges to preserve silhouette fidelity.</li>
+                <li>• <strong>Automated LOD Chain:</strong> Generates <code>LOD0</code> (100% target budget), <code>LOD1</code> (50% tris), and <code>LOD2</code> (20% tris) inside a single <code>.glb</code> hierarchy.</li>
+                <li>• <strong>Convex Collision Hulls:</strong> QuickHull decomposition per major <code>SHAPE_GROUP</code> prefixed with <code>UCX_</code> for zero-setup Unreal/Godot physics import.</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="rounded-xl border border-border bg-surface p-6 space-y-4">
+            <h2 class="text-lg font-bold text-white">3. Direct-from-SDF UV Unwrapping & PBR Texture Baking</h2>
+            <p class="text-sm text-slate-300">
+              Following automatic UV chart packing (xatlas / normal-clustered LSCM with 4–8px mipmap dilation), each texel queries the <strong>exact mathematical SDF</strong> at world position <code>P(u,v)</code> rather than the low-poly mesh:
+            </p>
+            <div class="grid gap-3 sm:grid-cols-3 text-sm">
+              <div class="rounded-lg border border-border bg-canvas p-4">
+                <div class="font-mono text-xs text-sky-400 mb-1">_BaseColor.png (sRGB)</div>
+                <p class="text-xs text-slate-400">Captures <code>CSG_PAINT</code> strokes, Dual Materials, edge wear metal exposure, and cavity dirt.</p>
+              </div>
+              <div class="rounded-lg border border-border bg-canvas p-4">
+                <div class="font-mono text-xs text-emerald-400 mb-1">_Normal.png (Linear Tangent)</div>
+                <p class="text-xs text-slate-400">Encodes analytical SDF gradient <code>∇d(P)</code>, transferring smooth bevels and weld seams onto low-poly LODs.</p>
+              </div>
+              <div class="rounded-lg border border-border bg-canvas p-4">
+                <div class="font-mono text-xs text-amber-400 mb-1">_ORM.png (Channel-Packed)</div>
+                <p class="text-xs text-slate-400"><strong>R:</strong> 4-tap SDF Ambient Occlusion • <strong>G:</strong> Wear-modulated Roughness • <strong>B:</strong> Metallic mask.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="rounded-xl border border-border bg-surface p-6 space-y-4">
+            <h2 class="text-lg font-bold text-white">4. Target Engine Coordinate & Scale Presets</h2>
+            <div class="overflow-x-auto rounded-lg border border-border">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Parameter</th>
+                    <th>Unreal Engine 5 (<code>.glb</code> / <code>.fbx</code>)</th>
+                    <th>Unity (<code>.glb</code> / <code>.obj</code>)</th>
+                    <th>Godot 4 (<code>.glb</code>)</th>
+                  </tr>
+                </thead>
+                <tbody class="text-slate-300">
+                  <tr><td><strong>Unit Scale</strong></td><td>Centimeters (<code>1 unit = 100 cm</code>)</td><td>Meters (<code>1 unit = 1 m</code>)</td><td>Meters (<code>1 unit = 1 m</code>)</td></tr>
+                  <tr><td><strong>Up / Forward Axis</strong></td><td>Z-Up (Auto Y→Z transform)</td><td>Y-Up (Left-Handed)</td><td>Y-Up (Right-Handed, <code>-Z</code> forward)</td></tr>
+                  <tr><td><strong>Default Origin Pivot</strong></td><td>Bottom-Center <code>(0,0,0)</code></td><td>Bottom-Center or Custom Pivot</td><td>Bottom-Center or Custom Pivot</td></tr>
+                  <tr><td><strong>Hierarchy Export</strong></td><td>Merged Static Mesh or FK Subgroups</td><td>Prefab Hierarchy per <code>SHAPE_GROUP</code></td><td><code>Node3D</code> Hierarchy per <code>SHAPE_GROUP</code></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ========================================================= -->
+        <!-- DOCUMENT 6: PROCEDURAL_SHADER_AND_WEATHERING_BIBLE.md     -->
+        <!-- ========================================================= -->
+        <section id="doc-shader" class="doc-section space-y-6" data-title="PROCEDURAL_SHADER_AND_WEATHERING_BIBLE.md">
+          <div class="border-b border-border pb-6">
+            <div class="flex items-center gap-2 text-xs font-mono text-cyan-400 mb-2">
+              <span class="rounded bg-cyan-500/10 px-2 py-0.5 border border-cyan-500/20">UV-LESS SHADING</span>
+              <span>•</span>
+              <span>pathtracer.comp & PBR BAKER</span>
+            </div>
+            <h1 class="text-3xl font-extrabold tracking-tight text-white sm:text-4xl">Procedural Shader & Weathering Bible</h1>
+            <p class="mt-3 text-slate-400">
+              Mathematical shader specifications exploiting exact SDF field derivatives to generate edge wear, cavity grime, CSG weld seams, and subsurface scattering with zero UV unwrapping.
+            </p>
+          </div>
+
+          <div class="grid gap-6 md:grid-cols-2">
+            <div class="rounded-xl border border-border bg-surface p-6 space-y-3">
+              <h2 class="text-lg font-bold text-white">1. Laplacian Edge Wear & Cavity Dirt</h2>
+              <p class="text-sm text-slate-300">
+                At hit point <code>p</code>, the 6-tap SDF Laplacian <code>κ(p) = (∑[d(p ± ε·e_i)] - 6d(p)) / ε²</code> measures local surface convexity:
+              </p>
+              <ul class="space-y-1.5 text-xs text-slate-300">
+                <li>• <strong>Edge Wear (<code>κ > τ_edge</code>):</strong> Convex corners modulated by 3D FBM noise strip away top-coat paint to expose bare metallic substrate (<code>metallic = 0.95</code>, <code>roughness = 0.22</code>).</li>
+                <li>• <strong>Cavity Dirt (<code>κ < -τ_cav</code>):</strong> Concave creases combined with 4-tap <code>calcAO</code> and world-up slope accumulate dust, rust, or grease (<code>roughness = 0.85</code>).</li>
+              </ul>
+            </div>
+
+            <div class="rounded-xl border border-border bg-surface p-6 space-y-3">
+              <h2 class="text-lg font-bold text-white">2. Procedural CSG Weld Seams & Heat Tint</h2>
+              <p class="text-sm text-slate-300">
+                During <code>CSG_UNION</code> between accumulated distance <code>d1</code> and primitive <code>d2</code>, intersection proximity is computed analytically:
+              </p>
+              <pre><code>float seamProx = exp(-(d1*d1 + d2*d2) / (wSeam*wSeam));
+float bead = -hWeld * seamProx * (0.6 + 0.4 * sin(freq * arcPhase));</code></pre>
+              <p class="text-xs text-slate-400">
+                Displaces geometry along the exact CSG union seam to form TIG/MIG weld beads and applies subtle iridescent heat tinting (gold → violet → blue) within <code>2.5 × wSeam</code>.
+              </p>
+            </div>
+
+            <div class="rounded-xl border border-border bg-surface p-6 space-y-3">
+              <h2 class="text-lg font-bold text-white">3. Object-Space Triplanar & Anisotropic Metal</h2>
+              <p class="text-sm text-slate-300 leading-relaxed">
+                Hit positions are transformed into stroke-local coordinates <code>q_local</code> so procedural micro-scratches, cast-iron grain, and brushed metal anisotropy (elongated GGX <code>α_x ≠ α_y</code>) stay locked to moving FK limbs without texture swimming.
+              </p>
+            </div>
+
+            <div class="rounded-xl border border-border bg-surface p-6 space-y-3">
+              <h2 class="text-lg font-bold text-white">4. Random-Walk Subsurface Scattering (SSS)</h2>
+              <p class="text-sm text-slate-300 leading-relaxed">
+                In Render Mode, rays entering materials with <code>sssWeight > 0</code> perform a multi-step random walk inside the negative SDF interior (<code>d(p) < 0</code>) using RGB mean-free-path extinction <code>σ_t⁻¹</code> and Henyey-Greenstein phase scattering until exiting for direct light NEE.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <!-- ========================================================= -->
+        <!-- DOCUMENT 7: AI_SCHEMATIC_PROMPT_AND_SCHEMA_SPEC.md        -->
+        <!-- ========================================================= -->
+        <section id="doc-ai" class="doc-section space-y-6" data-title="AI_SCHEMATIC_PROMPT_AND_SCHEMA_SPEC.md">
+          <div class="border-b border-border pb-6">
+            <div class="flex items-center gap-2 text-xs font-mono text-indigo-400 mb-2">
+              <span class="rounded bg-indigo-500/10 px-2 py-0.5 border border-indigo-500/20">AI ASSET PIPELINE</span>
+              <span>•</span>
+              <span>JSON SCHEMA + C++ VALIDATOR + VLM CRITIQUE</span>
+            </div>
+            <h1 class="text-3xl font-extrabold tracking-tight text-white sm:text-4xl">AI Schematic Generator Architecture</h1>
+            <p class="mt-3 text-slate-400">
+              Closed-loop generative pipeline producing 100% editable, game-ready CSG/SDF hierarchies via declarative JSON recipes instead of uneditable raw triangle soups.
+            </p>
+          </div>
+
+          <!-- 3-Stage Synthesis + Validator -->
+          <div class="grid gap-4 sm:grid-cols-4 text-xs">
+            <div class="rounded-xl border border-border bg-surface p-4">
+              <div class="font-mono text-indigo-400 font-bold mb-1">STAGE 1: PLANNER</div>
+              <p class="text-slate-300">Defines metric bounding box (<code>1 unit = 1m</code>), primary silhouette (70%), and FK joint pivots.</p>
+            </div>
+            <div class="rounded-xl border border-border bg-surface p-4">
+              <div class="font-mono text-sky-400 font-bold mb-1">STAGE 2: CSG PASS</div>
+              <p class="text-slate-300">Synthesizes subtractive vents (25%), chamfers, radial fastener arrays, and Bezier cables (5%).</p>
+            </div>
+            <div class="rounded-xl border border-border bg-surface p-4">
+              <div class="font-mono text-emerald-400 font-bold mb-1">STAGE 3: C++ GUARD</div>
+              <p class="text-slate-300">Deterministic validator checks <code>MAX_GPU_SHAPES</code> budget, snaps floating parts, and grounds <code>Y = 0</code>.</p>
+            </div>
+            <div class="rounded-xl border border-border bg-surface p-4">
+              <div class="font-mono text-amber-400 font-bold mb-1">STAGE 4: VLM LOOP</div>
+              <p class="text-slate-300">Captures 3-angle Model Mode renders for Vision-LLM self-critique and JSON patch refinement.</p>
+            </div>
+          </div>
+
+          <!-- Worked JSON Example -->
+          <div class="rounded-xl border border-border bg-surface p-6 space-y-3">
+            <div class="flex items-center justify-between">
+              <h2 class="text-lg font-bold text-white">Worked JSON Schematic Example (<code>sci_fi_cooling_valve.json</code>)</h2>
+              <span class="font-mono text-xs text-slate-400">ai_schematic_v1</span>
+            </div>
+            <pre><code>{
+  "$schema": "https://blendray.dev/schemas/ai_schematic_v1.json",
+  "version": 1,
+  "asset_id": "sci_fi_cooling_valve",
+  "bounds_meters": [0.80, 1.10, 0.65],
+  "palette": {
+    "mat_housing": { "albedo": [0.22, 0.25, 0.29], "metallic": 0.85, "roughness": 0.38, "wear": 0.45 },
+    "mat_brass":   { "albedo": [0.82, 0.62, 0.24], "metallic": 0.95, "roughness": 0.24, "wear": 0.20 },
+    "mat_accent":  { "albedo": [0.88, 0.32, 0.08], "metallic": 0.15, "roughness": 0.35, "wear": 0.55 }
+  },
+  "subgroups": [
+    {
+      "id": "grp_valve_body",
+      "pivot": [0.0, 0.55, 0.0],
+      "shapes": [
+        { "id": "core_drum", "type": "SHAPE_CYLINDER", "csg_op": "CSG_UNION", "blend_k": 0.015, "chamfer": 0.012, "weld_seam": 0.008, "material_preset": "mat_housing", "pos": [0.0, 0.55, 0.0], "size": [0.18, 0.42, 0.18] },
+        { "id": "flange_bolts", "type": "SHAPE_HEXPRISM", "csg_op": "CSG_UNION", "material_preset": "mat_brass", "pos": [0.14, 0.94, 0.0], "size": [0.018, 0.02, 0.018], "modifiers": { "array_mode": 2, "array_count": 8 } },
+        { "id": "vent_slots", "type": "SHAPE_BOX", "csg_op": "CSG_SUBTRACT", "chamfer": 0.005, "dual_cut_mat": "mat_brass", "pos": [0.0, 0.55, 0.16], "size": [0.11, 0.015, 0.05], "modifiers": { "array_mode": 1, "array_count": 5, "array_step": [0.0, 0.05, 0.0] } }
+      ]
+    },
+    {
+      "id": "grp_handwheel",
+      "tags": ["fk_joint"],
+      "pivot": [0.0, 0.65, 0.24],
+      "shapes": [
+        { "id": "wheel_torus", "type": "SHAPE_TORUS", "csg_op": "CSG_UNION", "material_preset": "mat_accent", "pos": [0.0, 0.65, 0.24], "rot": [90.0, 0.0, 0.0], "size": [0.16, 0.022, 0.16] }
+      ]
+    }
+  ]
+}</code></pre>
+          </div>
+
+          <!-- C++ Validator Rules -->
+          <div class="rounded-xl border border-border bg-surface p-6 space-y-3">
+            <h2 class="text-lg font-bold text-white">C++ Deterministic Validator & Auto-Fix Rules (<code>ai_validator.cpp</code>)</h2>
+            <div class="overflow-x-auto rounded-lg border border-border">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Validation Check</th>
+                    <th>Detection Logic</th>
+                    <th>Deterministic Auto-Fix</th>
+                  </tr>
+                </thead>
+                <tbody class="text-slate-300">
+                  <tr><td><strong>1. GPU Buffer Budget</strong></td><td>Evaluates flattened shape count post-arrays against <code>MAX_GPU_SHAPES (512)</code>.</td><td>Proportionally reduces <code>array_count</code> on tertiary fastener details.</td></tr>
+                  <tr><td><strong>2. Floating Part Check</strong></td><td>Samples parent SDF <code>d_parent</code> at child bbox center & 6 face centers. If <code>d_parent > 0.02m</code>, part is detached.</td><td>Translates child along <code>-∇d_parent * (d_parent - 0.005)</code> to seat flush on parent.</td></tr>
+                  <tr><td><strong>3. Dead Subtract Pruning</strong></td><td>Verifies <code>CSG_SUBTRACT</code> overlaps solid volume (<code>d_existing < 0</code>).</td><td>Projects cutter onto nearest surface or prunes non-intersecting op.</td></tr>
+                  <tr><td><strong>4. Metric Grounding</strong></td><td>Computes global minimum <code>Y_min</code> across all flattened bounds.</td><td>Shifts root group by <code>-Y_min</code> so asset rests cleanly at <code>Y = 0.0</code>.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+      </div>
+    </main>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 7. STUDIO SHOWCASE SWITCHER, CALLOUT PINS, SPLIT SLIDER & LIGHTBOX
+    // =========================================================================
+    const SHOWCASE_ORDER = ['dark', 'light'];
+
+    const SHOWCASE_DATA = {
+      dark: {
+        src: 'image_c8cfa9.jpg',
+        fallback: 'https://placehold.co/1280x720/0d1117/38bdf8?text=BlendRay+Dark+Studio+(image_c8cfa9.jpg)',
+        title: 'Dark Studio Theme — Mesh-to-SDF & AI Composer',
+        badge: 'CAPTURE A • DARK STUDIO WORKSPACE & MESH-TO-SDF REFERENCE',
+        perf: 'Model 60 FPS • Persp • 75% Render Scale',
+        desc: 'Demonstrates BlendRay\'s Dark Studio Theme featuring the 4-column Dear ImGui layout: Scene Outliner & History (left), Primitive Palette, 586 Object Schematics & AI SDF Generator (inner-left), OpenGL 4.6 Path-Traced Viewport with Checkerboard floor & 3D ViewCube (center), and Gizmo Transforms + Environment/Bounce/HDRI/GLB-OBJ-STL Export (right).',
+        pins: [
+          { id: 1, x: 5.5, y: 34, label: 'Scene & Groups Outliner', file: 'ui.cpp • Scene Outliner', detail: 'Hierarchical Objects/Groups tree, stroke stack, Imported Meshes reference list, and 24-step Undo/Redo history stack.' },
+          { id: 2, x: 16.5, y: 46, label: 'Stroke & Schematics Library', file: 'schematics.cpp • 586 Assets', detail: '14 SDF primitives, Helix/Sweep/Glyphs/SVG tools, searchable 586 Object Schematics browser, and Instant AI SDF Composer.' },
+          { id: 3, x: 49, y: 48, label: '4-Column Viewport + Gizmos', file: 'pathtracer.comp • 60 FPS', detail: 'OpenGL 4.6 compute viewport with floating tool rail, PickRep toggle, infinite ground grid, and interactive 3D ViewCube.' },
+          { id: 4, x: 82.5, y: 26, label: 'Transform & Align Inspector', file: 'ui.cpp • Gizmo Panel', detail: 'Translate/Rotate/Scale/Bounds tabs, RGB numeric drag inputs, Reset/Smooth Mesh, and Grid/Angle snapping.' },
+          { id: 5, x: 94, y: 45, label: 'Matter PBR & Export Panel', file: 'exporter.cpp • GLB/OBJ/STL', detail: 'Path tracer bounce depth, Sun Az/El, HDRI loader, Firefly clamp, Bilateral Denoiser, ACES tone map, and 1-click GLB/OBJ/STL export.' }
+        ],
+        callouts: [
+          { title: '1. Scene Outliner', text: 'Objects/Groups tree, Imported Meshes & Undo stack' },
+          { title: '2. Stroke & Schematics', text: '14 primitives, 586 Schematics & AI SDF Composer' },
+          { title: '3. Compute Viewport', text: '60 FPS Model Mode, tool rail & 3D ViewCube' },
+          { title: '4. Transform & Align', text: 'RGB axis drags, Smooth Mesh & Grid/Angle Snap' },
+          { title: '5. Matter & Export', text: 'Bounces, HDRI, Denoiser, ACES & GLB/OBJ/STL' }
+        ]
+      },
+      light: {
+        src: 'image_c8cc48.jpg',
+        fallback: 'https://placehold.co/1280x720/e2e8f0/0f172a?text=BlendRay+Light+Studio+(image_c8cc48.jpg)',
+        title: 'Light Studio Theme — Wooden Artist Mannequin & Variable Fillet CSG',
+        badge: 'CAPTURE B • LIGHT STUDIO THEME & VARIABLE FILLET 5-PT POLYGON',
+        perf: 'Model 60 FPS • Exported (2,913 verts, 5,828 tris)',
+        desc: 'Showcases the high-contrast Light Studio Theme editing a 20-stroke Wooden Artist Mannequin schematic with procedural wood-grain PBR shading, Variable Fillet 5-point Polygon controls (per-vertex fillet radii V0–V4), Cone/Twist domain modifiers, vertical viewport tool rail, and live triangle export telemetry.',
+        pins: [
+          { id: 1, x: 6, y: 38, label: 'Scene & Groups Outliner', file: 'scene.h • 20-Stroke Hierarchy', detail: 'Articulated Wooden Artist Mannequin (Cranium to Knee Joint) with per-stroke selection and 87-step Undo/Redo history.' },
+          { id: 2, x: 20, y: 44, label: 'Stroke & Schematics Library', file: 'pathtracer.comp • Variable Fillet', detail: 'Variable Fillet 5-pt Polygon editor with Shield/L-Bracket/ZigZag presets, per-vertex V0–V4 fillet sliders, Chamfer Bevel, Cone & Twist.' },
+          { id: 3, x: 51, y: 48, label: '4-Column Viewport + Gizmos', file: 'ui.cpp • 14-Icon Tool Rail', detail: 'Real-time procedural wood PBR shading, 14-button vertical viewport action rail, Orth/Persp switcher, and 5,828-tri export readout.' },
+          { id: 4, x: 82.5, y: 26, label: 'Transform & Align Inspector', file: 'ui.cpp • Local/Global/ScaleDist', detail: 'Local, Global, and ScaleDist transform modes, Align to Previous, Flip Y/Z symmetry tools, and Grid/Angle snap controls.' },
+          { id: 5, x: 94, y: 22, label: 'Matter PBR & Export Panel', file: 'exporter.cpp • Fine (192) Grid', detail: 'Matter A (PBR), Surface Graphic decals, Environment lighting, Fine (192) voxel resolution selector, and GLB/OBJ/STL/PNG export.' }
+        ],
+        callouts: [
+          { title: '1. 20-Stroke Hierarchy', text: 'Wooden Artist Mannequin + 87-step Undo history' },
+          { title: '2. Variable Fillet Poly', text: 'V0–V4 fillet radii, Chamfer Bevel, Cone & Twist' },
+          { title: '3. Viewport & Tool Rail', text: 'Procedural wood PBR, 14-icon rail & 5,828 tris' },
+          { title: '4. Transform & Align', text: 'Local/Global/ScaleDist modes & Align to Previous' },
+          { title: '5. Matter & Export', text: 'Fine (192) Surface Nets & GLB/OBJ/STL/PNG' }
+        ]
+      }
+    };
+
+    let currentShowcaseMode = 'dark';
+    let showPins = true;
+    let activePinIndex = 0;
+    let lightboxIndex = 0;
+    let lightboxZoomed = false;
+    let lbPanX = 0, lbPanY = 0, lbDragging = false, lbStartX = 0, lbStartY = 0;
+
+    function handleShowcaseImgError(imgEl, theme) {
+      if (imgEl.dataset.fallbackApplied === '1') return;
+      imgEl.dataset.fallbackApplied = '1';
+      imgEl.src = SHOWCASE_DATA[theme].fallback;
+    }
+
+    function renderShowcasePins(mode) {
+      const layer = document.getElementById('showcase-pins-layer');
+      if (!layer) return;
+      layer.innerHTML = '';
+      if (!showPins || mode === 'split') return;
+
+      const data = SHOWCASE_DATA[mode];
+      data.pins.forEach((pin, idx) => {
+        const isActive = idx === activePinIndex;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.style.left = `${pin.x}%`;
+        btn.style.top = `${pin.y}%`;
+        btn.title = `${pin.id}. ${pin.label}`;
+        btn.className = `callout-pin pointer-events-auto flex h-7 w-7 items-center justify-center rounded-full border-2 font-mono text-xs font-extrabold shadow-xl ${
+          isActive
+            ? 'active-pin border-white bg-amber-400 text-slate-950'
+            : 'border-sky-300 bg-canvas/90 text-sky-300 hover:bg-sky-500 hover:text-slate-950'
+        }`;
+        btn.textContent = pin.id;
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          selectShowcasePin(idx);
+        });
+        layer.appendChild(btn);
+      });
+
+      selectShowcasePin(activePinIndex, false);
+    }
+
+    function selectShowcasePin(idx, rerenderPins = true) {
+      const mode = currentShowcaseMode === 'split' ? 'dark' : currentShowcaseMode;
+      const data = SHOWCASE_DATA[mode];
+      activePinIndex = Math.max(0, Math.min(idx, data.pins.length - 1));
+      const pin = data.pins[activePinIndex];
+
+      document.getElementById('active-pin-num').textContent = pin.id;
+      document.getElementById('active-pin-title').textContent = pin.label;
+      document.getElementById('active-pin-detail').textContent = pin.detail;
+      document.getElementById('active-pin-file').textContent = pin.file;
+
+      if (rerenderPins) {
+        renderShowcasePins(mode);
+      }
+    }
+
+    function toggleCalloutPins() {
+      showPins = !showPins;
+      const btn = document.getElementById('toggle-pins-btn');
+      if (btn) {
+        btn.textContent = showPins ? 'Pins: ON' : 'Pins: OFF';
+        btn.className = showPins
+          ? 'rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-amber-300 hover:bg-amber-500/25 transition-colors'
+          : 'rounded border border-border bg-surface px-2 py-0.5 text-slate-400 hover:text-white transition-colors';
+      }
+      renderShowcasePins(currentShowcaseMode);
+    }
+
+    function switchShowcase(mode) {
+      currentShowcaseMode = mode;
+      const singleView = document.getElementById('showcase-single-view');
+      const splitView = document.getElementById('showcase-split-view');
+
+      ['dark', 'light', 'split'].forEach(m => {
+        const btn = document.getElementById(`tab-shot-${m}`);
+        if (!btn) return;
+        if (m === mode) {
+          btn.className = 'showcase-tab-btn rounded-lg bg-sky-500/20 border border-sky-500/40 px-3 py-1.5 text-xs font-semibold text-sky-300 transition-colors';
+        } else {
+          btn.className = 'showcase-tab-btn rounded-lg border border-transparent px-3 py-1.5 text-xs font-medium text-slate-400 hover:text-white transition-colors';
+        }
+      });
+
+      if (mode === 'split') {
+        singleView.classList.add('hidden');
+        splitView.classList.remove('hidden');
+        return;
+      }
+
+      splitView.classList.add('hidden');
+      singleView.classList.remove('hidden');
+
+      const data = SHOWCASE_DATA[mode];
+      const mainImg = document.getElementById('showcase-main-img');
+      mainImg.style.opacity = '0.35';
+      delete mainImg.dataset.fallbackApplied;
+      mainImg.src = data.src;
+      requestAnimationFrame(() => {
+        mainImg.style.opacity = '1';
+      });
+
+      document.getElementById('showcase-badge').textContent = data.badge;
+      document.getElementById('showcase-perf').textContent = data.perf;
+      document.getElementById('showcase-desc').textContent = data.desc;
+
+      const calloutsEl = document.getElementById('showcase-callouts');
+      const colors = ['text-sky-400', 'text-emerald-400', 'text-amber-400', 'text-purple-400', 'text-cyan-400'];
+      calloutsEl.innerHTML = data.callouts.map((c, idx) => `
+        <button type="button" onclick="selectShowcasePin(${idx})" class="text-left rounded-lg border border-border bg-surface p-2.5 hover:border-sky-500/50 transition-colors">
+          <span class="font-mono text-[11px] ${colors[idx]} block font-semibold">${c.title}</span>
+          <span class="text-slate-300">${c.text}</span>
+        </button>
+      `).join('');
+
+      renderShowcasePins(mode);
+    }
+
+    // Interactive Before/After Split Comparison Slider
+    (function initSplitCompareSlider() {
+      const container = document.getElementById('split-compare-container');
+      const leftClip = document.getElementById('split-left-clip');
+      const divider = document.getElementById('split-divider-line');
+      const readout = document.getElementById('split-slider-readout');
+      if (!container || !leftClip || !divider) return;
+
+      let sliding = false;
+
+      function updateSplit(clientX) {
+        const rect = container.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const pct = Math.max(2, Math.min(98, ((clientX - rect.left) / rect.width) * 100));
+        leftClip.style.clipPath = `inset(0 ${100 - pct}% 0 0)`;
+        divider.style.left = `${pct}%`;
+        const dPct = Math.round(pct);
+        if (readout) readout.textContent = `Split: ${dPct}% Dark / ${100 - dPct}% Light`;
+      }
+
+      container.addEventListener('pointerdown', (e) => {
+        sliding = true;
+        container.setPointerCapture(e.pointerId);
+        updateSplit(e.clientX);
+      });
+      container.addEventListener('pointermove', (e) => {
+        if (!sliding) return;
+        updateSplit(e.clientX);
+      });
+      container.addEventListener('pointerup', () => { sliding = false; });
+      container.addEventListener('pointercancel', () => { sliding = false; });
+    })();
+
+    // Lightbox Modal with Zoom, Drag-to-Pan & Keyboard Navigation
+    function resetLightboxTransform() {
+      lightboxZoomed = false;
+      lbPanX = 0;
+      lbPanY = 0;
+      const img = document.getElementById('lightbox-img');
+      const zoomBtn = document.getElementById('lightbox-zoom-btn');
+      if (img) {
+        img.style.transform = 'translate(0px, 0px) scale(1)';
+        img.classList.remove('cursor-grab', 'cursor-grabbing', 'cursor-zoom-out');
+        img.classList.add('cursor-zoom-in');
+      }
+      if (zoomBtn) {
+        zoomBtn.textContent = 'Zoom: 100% (Click to 185%)';
+      }
+    }
+
+    function applyLightboxTransform() {
+      const img = document.getElementById('lightbox-img');
+      const zoomBtn = document.getElementById('lightbox-zoom-btn');
+      if (!img) return;
+      if (lightboxZoomed) {
+        img.style.transform = `translate(${lbPanX}px, ${lbPanY}px) scale(1.85)`;
+        img.classList.remove('cursor-zoom-in');
+        img.classList.add('cursor-grab');
+        if (zoomBtn) zoomBtn.textContent = 'Zoom: 185% (Reset 100%)';
+      } else {
+        resetLightboxTransform();
+      }
+    }
+
+    function toggleLightboxZoom() {
+      lightboxZoomed = !lightboxZoomed;
+      if (!lightboxZoomed) {
+        lbPanX = 0;
+        lbPanY = 0;
+      }
+      applyLightboxTransform();
+    }
+
+    function openLightboxByIndex(idx) {
+      lightboxIndex = ((idx % SHOWCASE_ORDER.length) + SHOWCASE_ORDER.length) % SHOWCASE_ORDER.length;
+      const key = SHOWCASE_ORDER[lightboxIndex];
+      const data = SHOWCASE_DATA[key];
+      const modal = document.getElementById('lightbox-modal');
+      const img = document.getElementById('lightbox-img');
+
+      resetLightboxTransform();
+      delete img.dataset.fallbackApplied;
+      img.onerror = () => handleShowcaseImgError(img, key);
+      img.src = data.src;
+
+      document.getElementById('lightbox-title').textContent = data.title;
+      document.getElementById('lightbox-counter').textContent = `Capture ${lightboxIndex + 1} of ${SHOWCASE_ORDER.length} • Use ← / → Arrows to switch`;
+      document.getElementById('lightbox-caption').textContent = data.desc;
+
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+    }
+
+    function navigateLightbox(delta) {
+      openLightboxByIndex(lightboxIndex + delta);
+    }
+
+    function openLightboxFromCurrent() {
+      const idx = currentShowcaseMode === 'light' ? 1 : 0;
+      openLightboxByIndex(idx);
+    }
+
+    function closeLightbox(e) {
+      if (e && e.target !== e.currentTarget) return;
+      const modal = document.getElementById('lightbox-modal');
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+      resetLightboxTransform();
+    }
+
+    (function initLightboxPanZoom() {
+      const img = document.getElementById('lightbox-img');
+      if (!img) return;
+      let moved = false;
+
+      img.addEventListener('pointerdown', (e) => {
+        moved = false;
+        if (!lightboxZoomed) return;
+        lbDragging = true;
+        lbStartX = e.clientX - lbPanX;
+        lbStartY = e.clientY - lbPanY;
+        img.classList.add('cursor-grabbing');
+        img.setPointerCapture(e.pointerId);
+      });
+
+      img.addEventListener('pointermove', (e) => {
+        if (!lbDragging || !lightboxZoomed) return;
+        moved = true;
+        lbPanX = Math.max(-420, Math.min(420, e.clientX - lbStartX));
+        lbPanY = Math.max(-280, Math.min(280, e.clientY - lbStartY));
+        applyLightboxTransform();
+      });
+
+      img.addEventListener('pointerup', () => {
+        if (lbDragging) {
+          lbDragging = false;
+          img.classList.remove('cursor-grabbing');
+        }
+        if (!moved) {
+          toggleLightboxZoom();
+        }
+      });
+    })();
+
+    document.addEventListener('keydown', (e) => {
+      const lbModal = document.getElementById('lightbox-modal');
+      const isLightboxOpen = lbModal && !lbModal.classList.contains('hidden');
+
+      if (e.key === 'Escape') {
+        closeLightbox();
+        closeApplyModal();
+      } else if (isLightboxOpen && e.key === 'ArrowRight') {
+        e.preventDefault();
+        navigateLightbox(1);
+      } else if (isLightboxOpen && e.key === 'ArrowLeft') {
+        e.preventDefault();
+        navigateLightbox(-1);
+      }
+    });
+
+    // Initialize default Showcase state on page load
+    switchShowcase('dark');
+
+    // =========================================================================
+    // 8. INTERACTIVE PIPELINE DIAGRAM INSPECTOR & APPLY MODAL
+    // =========================================================================
+    const PIPELINE_NODES = {
+      scene: {
+        title: 'NODE: SceneState & Hierarchical Ops Vector (native/src/scene.h)',
+        desc: 'Holds the master std::vector<Shape> ops, active selection ID, Settings G, Camera cam, Transform/Material clipboards, 50-step full-vector Undo/Redo stacks, and 100+ built-in multi-part schematics.',
+        file: 'native/src/scene.h'
+      },
+      ssbo: {
+        title: 'NODE: flattenScene() & GpuShape SSBO Packing (Binding 1)',
+        desc: 'Flattens up to 3 levels of nested SHAPE_GROUP hierarchies into a linear std430 SSBO buffer of up to 512 GpuShape records (21 × vec4 = 336 bytes each), alongside 256×256 R16F 2D EDT textures (uImg) and decal atlases.',
+        file: 'native/src/scene.h:385-470'
+      },
+      pathtracer: {
+        title: 'NODE: pathtracer.comp (901 LOC GLSL 4.6 Compute Shader)',
+        desc: 'Dispatches 8×8×1 workgroups into an RGBA32F accumulation buffer. Supports deterministic 1-sample Studio PBR in Model Mode (60 FPS) and progressive 8-bounce Monte Carlo path tracing with 2×2 checkerboard tiling, thin-lens DoF, dielectric refraction, and 1-tap SSS in Render Mode.',
+        file: 'native/shaders/pathtracer.comp'
+      },
+      display: {
+        title: 'NODE: display.frag Full-Screen Post-Processing Pass',
+        desc: 'Samples m_accumTex with an optional 5×5 edge-preserving bilateral denoiser (uDenoise), applies hardcoded ACES filmic tone mapping, and converts linear radiance to sRGB via pow(c, 1/2.2) gamma.',
+        file: 'native/shaders/display.frag'
+      },
+      cpupick: {
+        title: 'NODE: pickRayCpu() Viewport Raycaster (160-Step Sphere Tracing)',
+        desc: 'Evaluates the identical CPU SDF mirror up to t < 45.0 with adaptive hit thresholds to power sub-pixel viewport stroke selection, right-click context menus, and surface-anchored 3D gizmos.',
+        file: 'native/src/exporter.cpp'
+      },
+      surfacenets: {
+        title: 'NODE: buildMeshMultiThreaded() Parallel Surface Nets Mesher',
+        desc: 'Distributes voxel grid evaluation across hardware CPU worker threads to extract watertight isosurfaces from the implicit CSG field, slated for upgrade to Adaptive Dual Contouring with QEF sharp-edge preservation.',
+        file: 'native/src/exporter.cpp'
+      },
+      export: {
+        title: 'NODE: Multi-Format Mesh & Render Export Pipeline',
+        desc: 'Serializes extracted polygon meshes to binary .GLB (glTF 2.0), .OBJ, and .STL (3D printing ready) via native Win32 file dialogs, alongside PNG screenshot capture.',
+        file: 'native/src/exporter.cpp / renderer.cpp'
+      }
+    };
+
+    function inspectPipelineNode(key) {
+      const info = PIPELINE_NODES[key];
+      if (!info) return;
+      document.getElementById('pipeline-node-title').textContent = info.title;
+      document.getElementById('pipeline-node-desc').textContent = info.desc;
+      document.getElementById('pipeline-node-file').textContent = info.file;
+    }
+
+    function openApplyModal() {
+      const modal = document.getElementById('apply-modal');
+      updateApplyTemplate();
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+    }
+
+    function closeApplyModal(e) {
+      if (e && e.target !== e.currentTarget) return;
+      const modal = document.getElementById('apply-modal');
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+    }
+
+    function updateApplyTemplate() {
+      const role = document.getElementById('apply-role-select').value;
+      const model = document.getElementById('apply-model-select').value;
+      const msg = `Hi BlendRay team,\n\nI reviewed the BlendRay C++20 / OpenGL 4.6 architecture documentation and would love to discuss contributing to:\n• Track: ${role}\n• Engagement Model: ${model}\n\nRelevant C++ / Graphics / Shader experience:\n[Link to GitHub / Shadertoy / Portfolio]\n\nBest regards,`;
+      document.getElementById('apply-message-box').value = msg;
+      const subject = encodeURIComponent(`BlendRay Engineering — ${role}`);
+      const body = encodeURIComponent(msg);
+      document.getElementById('apply-mailto-link').href = `mailto:dev@blendray.studio?subject=${subject}&body=${body}`;
+    }
+
+    function copyApplyMessage() {
+      const text = document.getElementById('apply-message-box').value;
+      copyTextToClipboard(text, 'Copied engineering intro message to clipboard!');
+    }
+
+    function copyBuildSnippet() {
+      const code = document.getElementById('build-quickstart-code').innerText;
+      copyTextToClipboard(code, 'Copied CMake + Ninja build commands!');
+    }
+
+    // =========================================================================
+    // 9. ZERO-DEPENDENCY VANILLA JS PKZIP BUILDER (DOWNLOAD ALL 7 DOCS .ZIP)
+    // =========================================================================
+    function makeCrc32Table() {
+      const table = new Uint32Array(256);
+      for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let k = 0; k < 8; k++) {
+          c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+        }
+        table[i] = c >>> 0;
+      }
+      return table;
+    }
+    const CRC32_TABLE = makeCrc32Table();
+
+    function computeCrc32(bytes) {
+      let crc = 0xFFFFFFFF;
+      for (let i = 0; i < bytes.length; i++) {
+        crc = (crc >>> 8) ^ CRC32_TABLE[(crc ^ bytes[i]) & 0xFF];
+      }
+      return (crc ^ 0xFFFFFFFF) >>> 0;
+    }
+
+    function buildZipBlob(files) {
+      const encoder = new TextEncoder();
+      const localChunks = [];
+      const centralChunks = [];
+      let offset = 0;
+
+      files.forEach(file => {
+        const nameBytes = encoder.encode(file.name);
+        const dataBytes = encoder.encode(file.content);
+        const crc = computeCrc32(dataBytes);
+        const size = dataBytes.length;
+
+        // Local File Header (30 bytes + name)
+        const localHeader = new Uint8Array(30 + nameBytes.length);
+        const lv = new DataView(localHeader.buffer);
+        lv.setUint32(0, 0x04034b50, true); // Local file header signature
+        lv.setUint16(4, 20, true);         // Version needed (2.0)
+        lv.setUint16(6, 0x0800, true);     // UTF-8 filename flag
+        lv.setUint16(8, 0, true);          // Compression: 0 = Store
+        lv.setUint16(10, 0, true);         // Mod time
+        lv.setUint16(12, 0x0021, true);    // Mod date
+        lv.setUint32(14, crc, true);       // CRC-32
+        lv.setUint32(18, size, true);      // Compressed size
+        lv.setUint32(22, size, true);      // Uncompressed size
+        lv.setUint16(26, nameBytes.length, true);
+        lv.setUint16(28, 0, true);         // Extra field length
+        localHeader.set(nameBytes, 30);
+
+        localChunks.push(localHeader, dataBytes);
+
+        // Central Directory Header (46 bytes + name)
+        const centralHeader = new Uint8Array(46 + nameBytes.length);
+        const cv = new DataView(centralHeader.buffer);
+        cv.setUint32(0, 0x02014b50, true); // Central dir signature
+        cv.setUint16(4, 20, true);         // Version made by
+        cv.setUint16(6, 20, true);         // Version needed
+        cv.setUint16(8, 0x0800, true);     // UTF-8 flag
+        cv.setUint16(10, 0, true);         // Store
+        cv.setUint16(12, 0, true);
+        cv.setUint16(14, 0x0021, true);
+        cv.setUint32(16, crc, true);
+        cv.setUint32(20, size, true);
+        cv.setUint32(24, size, true);
+        cv.setUint16(28, nameBytes.length, true);
+        cv.setUint16(30, 0, true);
+        cv.setUint16(32, 0, true);
+        cv.setUint16(34, 0, true);
+        cv.setUint16(36, 0, true);
+        cv.setUint32(38, 0, true);
+        cv.setUint32(42, offset, true);    // Relative offset of local header
+        centralHeader.set(nameBytes, 46);
+
+        centralChunks.push(centralHeader);
+        offset += localHeader.length + dataBytes.length;
+      });
+
+      const centralDirSize = centralChunks.reduce((acc, c) => acc + c.length, 0);
+      const eocd = new Uint8Array(22);
+      const ev = new DataView(eocd.buffer);
+      ev.setUint32(0, 0x06054b50, true);     // End of central dir signature
+      ev.setUint16(4, 0, true);
+      ev.setUint16(6, 0, true);
+      ev.setUint16(8, files.length, true);
+      ev.setUint16(10, files.length, true);
+      ev.setUint32(12, centralDirSize, true);
+      ev.setUint32(16, offset, true);
+      ev.setUint16(20, 0, true);
+
+      return new Blob([...localChunks, ...centralChunks, eocd], { type: 'application/zip' });
+    }
+
+    document.getElementById('download-zip-btn').addEventListener('click', () => {
+      const targetDocs = [
+        { id: 'doc-arch', filename: 'ARCHITECTURE.md' },
+        { id: 'doc-wishlist', filename: 'sdf_csg_feature_wishlist.md' },
+        { id: 'doc-roadmap', filename: 'implementation_roadmap.md' },
+        { id: 'doc-guardrails', filename: 'AGENT_WORKFLOW_AND_SHADER_GUARDRAILS.md' },
+        { id: 'doc-game', filename: 'GAME_PIPELINE_AND_EXPORT_SPEC.md' },
+        { id: 'doc-shader', filename: 'PROCEDURAL_SHADER_AND_WEATHERING_BIBLE.md' },
+        { id: 'doc-ai', filename: 'AI_SCHEMATIC_PROMPT_AND_SCHEMA_SPEC.md' }
+      ];
+
+      const files = targetDocs.map(doc => {
+        if (doc.id === 'doc-wishlist') {
+          const lines = ['# SDF & CSG Modeler — Feature Wishlist (40 Items)\n'];
+          WISHLIST_DATA.forEach(g => {
+            lines.push(`\n## ${g.category}\n`);
+            g.items.forEach(it => {
+              const mark = checkedItems[it.id] ? 'x' : ' ';
+              lines.push(`- [${mark}] **${it.id}. ${it.title}:** ${it.desc}`);
+            });
+          });
+          return { name: doc.filename, content: lines.join('\n') };
+        }
+        const sec = document.getElementById(doc.id);
+        return { name: doc.filename, content: extractSectionMarkdown(sec) };
+      });
+
+      const blob = buildZipBlob(files);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'BlendRay_Engineering_Docs_v1.zip';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast('Downloaded BlendRay_Engineering_Docs_v1.zip (7 .md files)');
+    });
+
+    // =========================================================================
+    // 10. LIVE WEBGL2 SDF RAYMARCHING MINI-DEMO (HERO VIEWPORT)
+    // =========================================================================
+    (function initSdfHeroDemo() {
+      const canvas = document.getElementById('sdf-hero-canvas');
+      if (!canvas) return;
+      const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+      if (!gl) return;
+
+      const vsSrc = `
+        attribute vec2 aPos;
+        void main() { gl_Position = vec4(aPos, 0.0, 1.0); }
+      `;
+
+      const fsSrc = `
+        precision highp float;
+        uniform vec2 uRes;
+        uniform float uTime;
+        uniform vec2 uRot;
+        uniform float uZoom;
+        uniform int uPreset;
+
+        mat2 rot2(float a) {
+          float c = cos(a), s = sin(a);
+          return mat2(c, -s, s, c);
+        }
+
+        float sdRoundBox(vec3 p, vec3 b, float r) {
+          vec3 q = abs(p) - b;
+          return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0) - r;
+        }
+
+        float sdTorus(vec3 p, vec2 t) {
+          vec2 q = vec2(length(p.xz) - t.x, p.y);
+          return length(q) - t.y;
+        }
+
+        float sdCapsule(vec3 p, vec3 a, vec3 b, float r) {
+          vec3 pa = p - a, ba = b - a;
+          float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+          return length(pa - ba * h) - r;
+        }
+
+        // Smooth minimum (polynomial k)
+        vec2 sminMat(float d1, float d2, float k) {
+          float h = clamp(0.5 + 0.5 * (d2 - d1) / k, 0.0, 1.0);
+          float d = mix(d2, d1, h) - k * h * (1.0 - h);
+          return vec2(d, h);
+        }
+
+        // 45-degree chamfer union
+        float opChamferUnion(float d1, float d2, float r) {
+          float m = min(d1, d2);
+          float c = (d1 + d2 - r) * 0.70710678;
+          return min(m, c);
+        }
+
+        // Returns vec3(dist, seamGlow, materialId)
+        vec3 mapScene(vec3 p) {
+          float t = uTime * 0.65;
+          if (uPreset == 0) {
+            // BlendRay Metallic Emblem (Two sculpted lobes + glowing amber weld seam)
+            vec3 p1 = p - vec3(-0.36, 0.06 * sin(t), 0.0);
+            p1.xy *= rot2(0.28);
+            float dLeft = sdRoundBox(p1, vec3(0.26, 0.62, 0.24), 0.22);
+
+            vec3 p2 = p - vec3(0.34, -0.06 * sin(t), 0.04);
+            p2.xy *= rot2(-0.38);
+            float dRight = sdCapsule(p2, vec3(-0.15, -0.58, 0.0), vec3(0.22, 0.55, 0.0), 0.28);
+            float dLeg = sdCapsule(p - vec3(0.46, -0.34, 0.05), vec3(-0.12, 0.15, 0.0), vec3(0.24, -0.45, 0.0), 0.17);
+            dRight = sminMat(dRight, dLeg, 0.22).x;
+
+            vec2 blend = sminMat(dLeft, dRight, 0.32);
+            // Analytical diagonal weld seam proximity
+            float diagPlane = abs((p.x - p.y * 0.85) + 0.04);
+            float seam = exp(-(dLeft * dLeft + dRight * dRight) / 0.06) * exp(-diagPlane * 9.0);
+            return vec3(blend.x - seam * 0.015, seam, 0.0);
+          } else if (uPreset == 1) {
+            // Smooth CSG Union + Chamfer Subtract Hard-Surface Block
+            float baseBox = sdRoundBox(p, vec3(0.58, 0.48, 0.58), 0.08);
+            vec3 tp = p;
+            tp.yz *= rot2(t * 0.7);
+            float torus = sdTorus(tp, vec2(0.64, 0.16));
+            float u = opChamferUnion(baseBox, torus, 0.10);
+            float bore = length(p.xy) - 0.28;
+            float d = max(u, -bore);
+            float edge = exp(-abs(baseBox - torus) * 14.0);
+            return vec3(d, edge * 0.35, 1.0);
+          } else {
+            // Emissive Weld Seam Twin-Core Reactor
+            float c1 = length(p - vec3(-0.34, 0.0, 0.0)) - 0.52;
+            float c2 = length(p - vec3(0.34, 0.0, 0.0)) - 0.52;
+            float d = sminMat(c1, c2, 0.24).x;
+            float seamProx = exp(-(c1 * c1 + c2 * c2) / 0.025);
+            float ripple = 0.65 + 0.35 * sin(p.y * 38.0 + uTime * 3.0);
+            d -= 0.022 * seamProx * ripple;
+            return vec3(d, seamProx * ripple, 2.0);
+          }
+        }
+
+        vec3 calcNormal(vec3 p) {
+          vec2 e = vec2(0.0015, -0.0015);
+          return normalize(
+            e.xyy * mapScene(p + e.xyy).x +
+            e.yyx * mapScene(p + e.yyx).x +
+            e.yxy * mapScene(p + e.yxy).x +
+            e.xxx * mapScene(p + e.xxx).x
+          );
+        }
+
+        void main() {
+          vec2 uv = (gl_FragCoord.xy - 0.5 * uRes) / uRes.y;
+          vec3 ro = vec3(0.0, 0.0, uZoom);
+          ro.yz *= rot2(uRot.y);
+          ro.xz *= rot2(uRot.x);
+
+          vec3 ta = vec3(0.0);
+          vec3 ww = normalize(ta - ro);
+          vec3 uu = normalize(cross(ww, vec3(0.0, 1.0, 0.0)));
+          vec3 vv = cross(uu, ww);
+          vec3 rd = normalize(uv.x * uu + uv.y * vv + 1.55 * ww);
+
+          // Studio gradient backdrop
+          vec3 col = mix(vec3(0.04, 0.06, 0.09), vec3(0.09, 0.13, 0.19), uv.y + 0.5);
+
+          float t = 0.0;
+          vec3 hitInfo = vec3(0.0);
+          bool hit = false;
+          for (int i = 0; i < 68; i++) {
+            vec3 p = ro + rd * t;
+            hitInfo = mapScene(p);
+            if (hitInfo.x < 0.0015) { hit = true; break; }
+            if (t > 10.0) break;
+            t += hitInfo.x * 0.9;
+          }
+
+          if (hit) {
+            vec3 p = ro + rd * t;
+            vec3 n = calcNormal(p);
+            vec3 v = -rd;
+            vec3 r = reflect(-v, n);
+
+            // 3-Point Studio Softboxes
+            vec3 l1 = normalize(vec3(0.7, 0.85, 0.6));
+            vec3 l2 = normalize(vec3(-0.8, 0.3, -0.4));
+            float diff1 = max(dot(n, l1), 0.0);
+            float diff2 = max(dot(n, l2), 0.0);
+            float fresnel = pow(1.0 - max(dot(n, v), 0.0), 4.0);
+
+            // Studio environment reflection bands
+            float envBand = smoothstep(0.1, 0.9, r.y * 0.5 + 0.5);
+            vec3 studioEnv = mix(vec3(0.12, 0.16, 0.22), vec3(0.88, 0.92, 0.98), envBand);
+            studioEnv += vec3(1.0, 0.68, 0.32) * pow(max(dot(r, l1), 0.0), 24.0);
+
+            vec3 baseMetal = (uPreset == 1) ? vec3(0.32, 0.58, 0.82) : vec3(0.78, 0.80, 0.84);
+            col = baseMetal * (0.18 + 0.65 * diff1 + 0.25 * diff2) + studioEnv * (0.45 + 0.45 * fresnel);
+
+            // Emissive amber weld seam glow
+            vec3 seamColor = (uPreset == 1) ? vec3(0.22, 0.82, 1.0) : vec3(1.0, 0.55, 0.12);
+            col += seamColor * hitInfo.y * 1.85;
+          }
+
+          // Filmic tone curve + gamma
+          col = col / (1.0 + col * 0.35);
+          col = pow(max(col, 0.0), vec3(0.4545));
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `;
+
+      function compile(type, src) {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+        return s;
+      }
+
+      const prog = gl.createProgram();
+      gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+      gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+      gl.linkProgram(prog);
+      gl.useProgram(prog);
+
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+      const aPos = gl.getAttribLocation(prog, 'aPos');
+      gl.enableVertexAttribArray(aPos);
+      gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+      const uRes = gl.getUniformLocation(prog, 'uRes');
+      const uTime = gl.getUniformLocation(prog, 'uTime');
+      const uRot = gl.getUniformLocation(prog, 'uRot');
+      const uZoom = gl.getUniformLocation(prog, 'uZoom');
+      const uPreset = gl.getUniformLocation(prog, 'uPreset');
+
+      let rotX = 0.25, rotY = -0.15, zoom = 2.65, preset = 0;
+      let dragging = false, lastX = 0, lastY = 0;
+
+      canvas.addEventListener('pointerdown', (e) => {
+        dragging = true;
+        lastX = e.clientX;
+        lastY = e.clientY;
+        canvas.setPointerCapture(e.pointerId);
+      });
+      canvas.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        rotX += (e.clientX - lastX) * 0.012;
+        rotY = Math.max(-1.2, Math.min(1.2, rotY + (e.clientY - lastY) * 0.012));
+        lastX = e.clientX;
+        lastY = e.clientY;
+      });
+      canvas.addEventListener('pointerup', () => { dragging = false; });
+      canvas.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        zoom = Math.max(1.75, Math.min(4.2, zoom + e.deltaY * 0.002));
+      }, { passive: false });
+
+      document.querySelectorAll('.sdf-preset-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          preset = parseInt(btn.getAttribute('data-sdf-preset'), 10);
+          document.querySelectorAll('.sdf-preset-btn').forEach(b => {
+            b.className = 'sdf-preset-btn rounded-lg border border-border bg-surface px-2 py-1.5 font-mono text-[10px] text-slate-400 hover:text-white transition-colors';
+          });
+          btn.className = 'sdf-preset-btn rounded-lg border border-amber-500/40 bg-amber-500/15 px-2 py-1.5 font-mono text-[10px] font-semibold text-amber-300 transition-colors';
+        });
+      });
+
+      function renderLoop(now) {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = Math.floor(canvas.clientWidth * dpr);
+        const h = Math.floor(canvas.clientHeight * dpr);
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+          gl.viewport(0, 0, w, h);
+        }
+        if (!dragging) rotX += 0.005;
+
+        gl.uniform2f(uRes, canvas.width, canvas.height);
+        gl.uniform1f(uTime, now * 0.001);
+        gl.uniform2f(uRot, rotX, rotY);
+        gl.uniform1f(uZoom, zoom);
+        gl.uniform1i(uPreset, preset);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        requestAnimationFrame(renderLoop);
+      }
+      requestAnimationFrame(renderLoop);
+    })();
+
+    // =========================================================================
+    // 11. NAVIGATION, WISHLIST TRACKER, SEARCH & CLIPBOARD UTILITIES
+    // =========================================================================
+    const WISHLIST_STORAGE_KEY = 'blendray_wishlist_v1';
+
+    const WISHLIST_DATA = [
+      {
+        category: '1. Geometry, Shapes & Creation (SDF / CSG)',
+        items: [
+          { id: 1, title: 'Stroke Brush (Top Bar Tool)', desc: 'Adds new strokes by clicking directly on surfaces with normal alignment and drag-sizing.' },
+          { id: 2, title: 'Drag & Drop Strokes', desc: 'Drags primitives or strokes from the palette into the viewport with live ghost previews.' },
+          { id: 3, title: '2D Subgroup SDF', desc: 'Evaluates 2D profiles in a unified 2D field before 3D extrude, revolve, or sweep.' },
+          { id: 4, title: '3/4-Point 2D/3D Bezier Spline', desc: 'Quadratic and cubic Bezier splines in 2D planes or 3D space with synchronized Lipschitz bounds.' },
+          { id: 5, title: 'Snap Control Points', desc: 'Snaps spline control points to grid steps, neighbor points, or surface intersections.' },
+          { id: 6, title: 'Variable Fillet High Quality Bezier', desc: 'Per-control-point fillet radii interpolated smoothly along spline parameter t.' },
+          { id: 7, title: 'Circle Family SDF', desc: 'Disk, annulus, arc, capsule-arc, and pie sector primitives with extrusion thickness.' },
+          { id: 8, title: 'Triangle Variant Shapes', desc: 'Equilateral, right, isosceles, and wedge triangles with rounded bevels.' },
+          { id: 9, title: 'Curved & Centered Line Taper', desc: 'Non-linear smoothstep/power taper profile centered along local axes.' },
+          { id: 10, title: 'Advanced Cone Mode', desc: 'Truncated cone (frustum) with independent base/top radii and bevel controls.' },
+          { id: 11, title: 'Smooth / Detail Brush', desc: 'Local voxel delta brush for smoothing or adding fine surface relief.' }
+        ]
+      },
+      {
+        category: '2. Gizmos, Transforms & Alignment',
+        items: [
+          { id: 12, title: 'Free Move Tool', desc: 'Slides strokes smoothly along target surfaces with optional surface-normal orientation.' },
+          { id: 13, title: 'Surface-Drag Free Rotation', desc: 'Virtual trackball rotation when dragging directly on selected stroke surfaces.' },
+          { id: 14, title: 'Array Duplicates (Shift + Gizmo)', desc: 'Spawns N interpolated duplicates during Shift+Gizmo drags using the top-bar count.' },
+          { id: 15, title: 'Stroke-Level Transform Mode', desc: 'Applies move, rotate, and scale in each individual stroke\'s local coordinate frame.' },
+          { id: 16, title: 'Scale Distance Transform Mode', desc: 'Scales spacing between selected strokes around their centroid without resizing stroke geometry.' },
+          { id: 17, title: 'Copy / Paste Stroke Transformations', desc: 'Selective copy and paste of position, rotation, and scale values across strokes.' },
+          { id: 18, title: 'Align Stroke Rotation to Space Axes', desc: 'Snaps stroke orientation to nearest 90-degree increments of active space axes.' },
+          { id: 19, title: 'Align Origins & Axes of Strokes', desc: 'Matches origin points and bounding/axis frames across selected strokes.' },
+          { id: 20, title: 'Custom Pivot / Origin Editing', desc: 'Defines per-shape or per-group pivot offsets for hinge and joint rotations.' }
+        ]
+      },
+      {
+        category: '3. Kinematics, Booleans & Repetition',
+        items: [
+          { id: 21, title: 'Kinematics (FK)', desc: 'Hierarchical parent-child joint transform propagation for articulated rigs.' },
+          { id: 22, title: 'Subgroup Boolean', desc: 'Applies union, subtract, and intersect across entire subgroups on an expanded stack.' },
+          { id: 23, title: 'Groove / Chamfer / Avoid Blend', desc: '45-degree chamfers, fixed-width grooves, and avoid-blend masks to prevent unwanted melting.' },
+          { id: 24, title: 'Slice / Cross-Section Plane', desc: 'Real-time clipping plane with cross-section cap shading for interior inspection.' },
+          { id: 25, title: 'Advanced Revolve / Array Transform', desc: 'Arc angle, per-step scale/rotation, and helical/spiral repetition controls.' },
+          { id: 26, title: 'Nested Group Array Transform', desc: 'Applies array repetition to groups containing nested arrays or subgroups.' },
+          { id: 27, title: 'Subgroup Instancing / Linked Duplicates', desc: 'Live linked group/stroke instances that update automatically when source edits occur.' },
+          { id: 28, title: 'Advanced Mirror Transform', desc: 'Arbitrary plane mirroring (World, Group, or Custom Plane) with optional seam blending.' }
+        ]
+      },
+      {
+        category: '4. Organization, Viewport & System',
+        items: [
+          { id: 29, title: 'Layer & Stroke Visibility', desc: 'Per-layer and per-stroke hide/show, solo, and lock controls.' },
+          { id: 30, title: 'Toggle Selecting Strokes in [Replace] Mode', desc: 'Prevents accidental selection changes while replacing strokes in the viewport.' },
+          { id: 31, title: 'Group / Stroke Tagging & Search', desc: 'Tag labels and live search filtering across strokes and groups in large scenes.' },
+          { id: 32, title: 'Camera Bookmarks & Orthographic Views', desc: 'Saved camera presets (F1-F8) plus orthographic and cardinal view snapping.' },
+          { id: 33, title: 'Multiple Projects', desc: 'Multi-tab workspace supporting multiple open projects and cross-tab clipboards.' },
+          { id: 34, title: 'Independent Volume Resolution', desc: 'Per-group voxel/grid resolution (64^3 up to 512^3) for targeted detail.' }
+        ]
+      },
+      {
+        category: '5. Materials, Lighting & Export',
+        items: [
+          { id: 35, title: 'Stroke Color Opacity', desc: 'Per-stroke opacity for X-ray inspection or dielectric/translucent materials.' },
+          { id: 36, title: 'Dual Materials', desc: 'Blends secondary materials by CSG cut faces, surface slope, curvature, or height.' },
+          { id: 37, title: 'Scattering Materials', desc: 'Random-walk / multi-tap subsurface and volumetric scattering with phase controls.' },
+          { id: 38, title: 'Edge / Curvature Masking (Wear & Tear)', desc: 'SDF Laplacian curvature and AO masks driving edge wear and cavity grime.' },
+          { id: 39, title: 'Environment / Studio Lighting Presets', desc: 'Curated lighting rigs and HDRI environment maps for look-dev.' },
+          { id: 40, title: 'Mesh Export', desc: 'Production polygon export (.glb, .obj, .stl) with sharp-edge preservation, LODs, and PBR bakes.' }
+        ]
+      }
+    ];
+
+    function loadCheckedWishlist() {
+      try {
+        const raw = localStorage.getItem(WISHLIST_STORAGE_KEY);
+        return raw ? JSON.parse(raw) : {};
+      } catch (err) {
+        return {};
+      }
+    }
+
+    let checkedItems = loadCheckedWishlist();
+
+    function saveCheckedWishlist() {
+      try {
+        localStorage.setItem(WISHLIST_STORAGE_KEY, JSON.stringify(checkedItems));
+      } catch (err) {
+        // Ignore storage quota errors in restricted sandboxes
+      }
+    }
+
+    function updateWishlistProgress() {
+      const total = 40;
+      const done = Object.values(checkedItems).filter(Boolean).length;
+      const pct = Math.round((done / total) * 100);
+
+      const badge = document.getElementById('sidebar-progress-badge');
+      const text = document.getElementById('wishlist-progress-text');
+      const bar = document.getElementById('wishlist-progress-bar');
+
+      if (badge) badge.textContent = `${done}/${total}`;
+      if (text) text.textContent = `${done} / ${total} Completed (${pct}%)`;
+      if (bar) bar.style.width = `${pct}%`;
+    }
+
+    function toggleWishlistItem(id) {
+      checkedItems[id] = !checkedItems[id];
+      saveCheckedWishlist();
+      renderWishlist();
+    }
+
+    function renderWishlist() {
+      const container = document.getElementById('wishlist-container');
+      if (!container) {
+        updateWishlistProgress();
+        return;
+      }
+
+      container.innerHTML = WISHLIST_DATA.map(group => `
+        <div class="rounded-xl border border-border bg-surface p-5 sm:p-6 space-y-3">
+          <h2 class="text-lg font-bold text-white">${group.category}</h2>
+          <div class="divide-y divide-border/60">
+            ${group.items.map(item => {
+              const isChecked = !!checkedItems[item.id];
+              return `
+                <label class="flex cursor-pointer items-start gap-3 py-3 text-sm transition-colors hover:bg-white/[0.015] rounded-lg px-2">
+                  <input
+                    type="checkbox"
+                    ${isChecked ? 'checked' : ''}
+                    onchange="toggleWishlistItem(${item.id})"
+                    class="mt-1 h-4 w-4 shrink-0 rounded border-border bg-canvas text-emerald-400 focus:ring-emerald-500"
+                  />
+                  <div class="space-y-0.5">
+                    <div class="font-semibold ${isChecked ? 'line-through text-slate-500' : 'text-slate-100'}">
+                      <span class="font-mono text-xs text-emerald-400 mr-1.5">#${String(item.id).padStart(2, '0')}</span>${item.title}
+                    </div>
+                    <p class="text-xs text-slate-400 leading-relaxed">${item.desc}</p>
+                  </div>
+                </label>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `).join('');
+
+      updateWishlistProgress();
+    }
+
+    const resetBtn = document.getElementById('reset-checklist-btn');
+    if (resetBtn) {
+      resetBtn.addEventListener('click', () => {
+        checkedItems = {};
+        saveCheckedWishlist();
+        renderWishlist();
+        showToast('Reset wishlist progress (0 / 40)');
+      });
+    }
+
+    function activateSection(targetId) {
+      const sections = document.querySelectorAll('.doc-section');
+      const navBtns = document.querySelectorAll('.nav-btn');
+
+      sections.forEach(sec => {
+        const isTarget = sec.id === targetId;
+        sec.classList.toggle('active', isTarget);
+        sec.style.display = isTarget ? 'block' : 'none';
+      });
+
+      navBtns.forEach(btn => {
+        const isActive = btn.getAttribute('data-target') === targetId;
+        btn.classList.toggle('active', isActive);
+        if (isActive) {
+          btn.className = 'nav-btn active flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left text-sm transition-colors bg-sky-500/10 text-sky-300 border border-sky-500/30';
+        } else {
+          btn.className = 'nav-btn flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left text-sm text-slate-300 hover:bg-surfaceHover border border-transparent transition-colors';
+        }
+      });
+
+      const sidebar = document.getElementById('sidebar');
+      if (sidebar && window.innerWidth < 1024) {
+        sidebar.classList.add('-translate-x-full');
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    document.querySelectorAll('.nav-btn').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        const target = btn.getAttribute('data-target');
+        if (target) activateSection(target);
+      });
+    });
+
+    const mobileMenuBtn = document.getElementById('mobile-menu-btn');
+    if (mobileMenuBtn) {
+      mobileMenuBtn.addEventListener('click', () => {
+        const sidebar = document.getElementById('sidebar');
+        if (sidebar) sidebar.classList.toggle('-translate-x-full');
+      });
+    }
+
+    document.querySelectorAll('#phase-filters .phase-filter-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const phase = btn.getAttribute('data-phase');
+        document.querySelectorAll('#phase-filters .phase-filter-btn').forEach(b => {
+          const selected = b === btn;
+          b.classList.toggle('active', selected);
+          b.className = selected
+            ? 'phase-filter-btn active rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-300'
+            : 'phase-filter-btn rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-surfaceHover';
+        });
+
+        document.querySelectorAll('#roadmap-phases .roadmap-card').forEach(card => {
+          const cardPhase = card.getAttribute('data-phase');
+          card.style.display = (phase === 'all' || cardPhase === phase) ? '' : 'none';
+        });
+      });
+    });
+
+    const searchInput = document.getElementById('global-search');
+    const clearSearchBtn = document.getElementById('clear-search');
+    const searchStatus = document.getElementById('search-status');
+
+    function runSearchFilter() {
+      if (!searchInput) return;
+      const q = searchInput.value.trim().toLowerCase();
+      if (clearSearchBtn) clearSearchBtn.classList.toggle('hidden', q.length === 0);
+
+      if (!q) {
+        if (searchStatus) searchStatus.classList.add('hidden');
+        document.querySelectorAll('.doc-section').forEach(sec => {
+          sec.querySelectorAll('p, li, td, h2, h3').forEach(el => {
+            el.style.display = '';
+          });
+        });
+        return;
+      }
+
+      let totalMatches = 0;
+      let firstMatchedSectionId = null;
+
+      document.querySelectorAll('.doc-section').forEach(sec => {
+        let secMatches = 0;
+        const targets = sec.querySelectorAll('p, li, td, h2, h3');
+        targets.forEach(el => {
+          if (el.closest('pre')) return;
+          const text = el.textContent.toLowerCase();
+          const hit = text.includes(q);
+          if (hit) secMatches++;
+        });
+        if (secMatches > 0) {
+          totalMatches += secMatches;
+          if (!firstMatchedSectionId) firstMatchedSectionId = sec.id;
+        }
+      });
+
+      if (searchStatus) {
+        searchStatus.classList.remove('hidden');
+        searchStatus.textContent = totalMatches > 0
+          ? `Found ${totalMatches} matching blocks for "${searchInput.value.trim()}"`
+          : `No matches found for "${searchInput.value.trim()}"`;
+      }
+
+      if (firstMatchedSectionId) {
+        activateSection(firstMatchedSectionId);
+      }
+    }
+
+    if (searchInput) {
+      searchInput.addEventListener('input', runSearchFilter);
+    }
+    if (clearSearchBtn) {
+      clearSearchBtn.addEventListener('click', () => {
+        searchInput.value = '';
+        runSearchFilter();
+      });
+    }
+
+    let toastTimer = null;
+    function showToast(message) {
+      const toast = document.getElementById('toast');
+      const msgEl = document.getElementById('toast-msg');
+      if (!toast || !msgEl) return;
+      msgEl.textContent = message;
+      toast.classList.remove('hidden');
+      toast.classList.add('flex');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        toast.classList.add('hidden');
+        toast.classList.remove('flex');
+      }, 2600);
+    }
+
+    function copyTextToClipboard(text, successMsg) {
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(() => showToast(successMsg)).catch(() => {
+            fallbackCopy(text, successMsg);
+          });
+        } else {
+          fallbackCopy(text, successMsg);
+        }
+      } catch (err) {
+        fallbackCopy(text, successMsg);
+      }
+    }
+
+    function fallbackCopy(text, successMsg) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast(successMsg);
+      } catch (e) {
+        showToast('Unable to copy automatically');
+      }
+      document.body.removeChild(ta);
+    }
+
+    function extractSectionMarkdown(sectionEl) {
+      if (!sectionEl) return '';
+      const title = sectionEl.getAttribute('data-title') || sectionEl.id;
+      const lines = [`# ${title}`, ''];
+      sectionEl.querySelectorAll('h1, h2, h3, p, li, pre code').forEach(node => {
+        const tag = node.tagName.toLowerCase();
+        const txt = node.innerText.trim();
+        if (!txt) return;
+        if (tag === 'h1') lines.push(`# ${txt}\n`);
+        else if (tag === 'h2') lines.push(`## ${txt}\n`);
+        else if (tag === 'h3') lines.push(`### ${txt}\n`);
+        else if (tag === 'li') lines.push(`- ${txt}`);
+        else if (tag === 'code') lines.push(`\n\`\`\`\n${txt}\n\`\`\`\n`);
+        else if (tag === 'p') lines.push(`${txt}\n`);
+      });
+      return lines.join('\n');
+    }
+
+    const copyCurrentBtn = document.getElementById('copy-current-btn');
+    if (copyCurrentBtn) {
+      copyCurrentBtn.addEventListener('click', () => {
+        const activeSec = document.querySelector('.doc-section.active') || document.getElementById('doc-overview');
+        const md = extractSectionMarkdown(activeSec);
+        copyTextToClipboard(md, `Copied ${activeSec.getAttribute('data-title') || 'active document'}`);
+      });
+    }
+
+    const copyAllBtn = document.getElementById('copy-all-btn');
+    if (copyAllBtn) {
+      copyAllBtn.addEventListener('click', () => {
+        const parts = [];
+        document.querySelectorAll('.doc-section').forEach(sec => {
+          parts.push(extractSectionMarkdown(sec));
+          parts.push('\n---\n');
+        });
+        copyTextToClipboard(parts.join('\n'), 'Copied complete 8-document bundle');
+      });
+    }
+
+    // Initialize wishlist on load
+    renderWishlist();
+  </script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+# BlendRay PBR Material Library
+
+newmtl Mat_0
+Kd 1.0000 1.0000 1.0000
+Ks 0.3700 0.3700 0.3700
+Ns 75.6250
+d 1.0000
+illum 2
